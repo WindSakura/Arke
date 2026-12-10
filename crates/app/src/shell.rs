@@ -778,6 +778,13 @@ pub(crate) trait Shell: Send + Sync + 'static {
         let _ = roots;
         Vec::new()
     }
+    /// (free, total) bytes of these network drives and shares, asked of their servers with a time
+    /// limit: a server that is slower or unreachable is left out, and one asked a moment ago
+    /// answers with what it said then. Background thread.
+    fn network_spaces(&self, roots: &[PathBuf]) -> Vec<(PathBuf, (u64, u64))> {
+        let _ = roots;
+        Vec::new()
+    }
     /// Opens a file with its default program. Background thread (runs shell extensions and other third-party code).
     /// `sort` is the order of the folder view it is opened from: viewers that step through the folder (Photos'
     /// previous and next) follow it, as when opened from File Explorer. `None` outside a folder view.

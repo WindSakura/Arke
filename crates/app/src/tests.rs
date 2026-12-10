@@ -1507,6 +1507,19 @@ impl Shell for FakeShell {
             .collect()
     }
 
+    fn network_spaces(&self, roots: &[PathBuf]) -> Vec<(PathBuf, (u64, u64))> {
+        assert!(
+            !arke_core::fs::is_ui_thread(),
+            "network drive space queried on the UI thread"
+        );
+        self.disk_free
+            .lock()
+            .iter()
+            .filter(|(root, _)| roots.contains(root))
+            .cloned()
+            .collect()
+    }
+
     fn shortcut_target(&self, path: &Path) -> Option<(PathBuf, bool)> {
         assert!(
             !arke_core::fs::is_ui_thread(),

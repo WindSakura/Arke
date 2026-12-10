@@ -629,6 +629,110 @@ fn disk_space(root: &[u16]) -> Option<(u64, u64)> {
     (total > 0).then_some((free, total))
 }
 
+/// How long one read of network drives' space waits for their servers. A server that takes
+/// longer answers on its own thread, and its space shows with the next read.
+const NET_SPACE_WAIT: std::time::Duration = std::time::Duration::from_millis(3000);
+
+/// How long a network drive's space counts as just read: the windows and tabs that ask in the
+/// same moment share one query.
+const NET_SPACE_FRESH: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// What is known of the space on network drives. `load_places` only reads it, so listing the
+/// drives never waits for a server.
+struct NetSpaces {
+    /// (free, total) bytes by root, as last answered. A drive that failed to answer has none.
+    known: Vec<(PathBuf, (u64, u64))>,
+    /// Roots being asked now. An unreachable server can hold its query for a minute; it is not
+    /// asked again meanwhile, so the threads don't pile up.
+    busy: Vec<PathBuf>,
+    /// When each root last answered, or failed to.
+    read: Vec<(PathBuf, std::time::Instant)>,
+}
+
+static NET_SPACES: parking_lot::Mutex<NetSpaces> = parking_lot::Mutex::new(NetSpaces {
+    known: Vec::new(),
+    busy: Vec::new(),
+    read: Vec::new(),
+});
+
+/// The space of the network drive at `root` as last read by [`net_spaces`]; no network access.
+fn known_net_space(root: &Path) -> Option<(u64, u64)> {
+    NET_SPACES
+        .lock()
+        .known
+        .iter()
+        .find(|(known, _)| known == root)
+        .map(|(_, space)| *space)
+}
+
+/// The root as Windows wants it asked for its space: a share (`\\server\share`) needs a
+/// trailing backslash, a drive root (`X:\`) already has one.
+fn space_query_root(root: &Path) -> Vec<u16> {
+    let mut text = root.as_os_str().to_os_string();
+    if !root.to_string_lossy().ends_with('\\') {
+        text.push("\\");
+    }
+    wide(text)
+}
+
+/// Asks the servers of these network drives and shares for their (free, total) bytes, each on
+/// its own thread, and waits up to [`NET_SPACE_WAIT`] for all of them. Returns what is known
+/// then; a root that failed, or never answered, is left out.
+fn net_spaces(roots: &[PathBuf]) -> Vec<(PathBuf, (u64, u64))> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut waiting = 0usize;
+    {
+        let mut state = NET_SPACES.lock();
+        let now = std::time::Instant::now();
+        for root in roots {
+            let fresh = state
+                .read
+                .iter()
+                .any(|(read, at)| read == root && now.duration_since(*at) < NET_SPACE_FRESH);
+            if fresh || state.busy.contains(root) {
+                continue;
+            }
+            state.busy.push(root.clone());
+            waiting += 1;
+            let (root, tx) = (root.clone(), tx.clone());
+            crate::platform::spawn_thread("net-space", move || {
+                let space = media_space(&space_query_root(&root));
+                let mut state = NET_SPACES.lock();
+                state.busy.retain(|busy| *busy != root);
+                state.known.retain(|(known, _)| *known != root);
+                state.read.retain(|(read, _)| *read != root);
+                if let Some(space) = space {
+                    state.known.push((root.clone(), space));
+                }
+                state.read.push((root, std::time::Instant::now()));
+                drop(state);
+                // Ignored: the reader stopped waiting; the space is kept for the next read.
+                let _ = tx.send(());
+            });
+        }
+    }
+    drop(tx);
+    let deadline = std::time::Instant::now() + NET_SPACE_WAIT;
+    while waiting > 0 {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if rx.recv_timeout(left).is_err() {
+            break;
+        }
+        waiting -= 1;
+    }
+    let state = NET_SPACES.lock();
+    roots
+        .iter()
+        .filter_map(|root| {
+            state
+                .known
+                .iter()
+                .find(|(known, _)| known == root)
+                .map(|(_, space)| (root.clone(), *space))
+        })
+        .collect()
+}
+
 /// The ProgID of the program `path` opens with by default, for its extension and the user's
 /// choice. `None` without an extension or an association. Reads the registry; not for the UI
 /// thread.
@@ -790,6 +894,17 @@ impl Shell for WinShell {
         }
         log_hidden_drives(hidden);
         places.extend(network_shortcuts());
+        // Network drives and shares show the space last read from their servers
+        // (`network_spaces`, asked once the list is shown): no network access here.
+        for place in &mut places {
+            if let PlaceKind::Drive {
+                remote: true,
+                space,
+            } = &mut place.kind
+            {
+                *space = known_net_space(&place.path);
+            }
+        }
         places.extend(wsl_distros().into_iter().map(wsl_place));
         places
     }
@@ -1818,6 +1933,11 @@ impl Shell for WinShell {
             .collect()
     }
 
+    fn network_spaces(&self, roots: &[PathBuf]) -> Vec<(PathBuf, (u64, u64))> {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        net_spaces(roots)
+    }
+
     fn shortcut_target(&self, path: &Path) -> Option<(PathBuf, bool)> {
         debug_assert!(!arke_core::fs::is_ui_thread());
         read_shortcut(path)
@@ -2588,6 +2708,27 @@ mod tests {
         assert_eq!(space_read(DRIVE_REMOTE), SpaceRead::Skip);
         assert_eq!(space_read(DRIVE_REMOVABLE), SpaceRead::Skip);
         assert_eq!(space_read(0), SpaceRead::Skip);
+    }
+
+    #[test]
+    fn a_share_is_asked_for_its_space_with_a_trailing_backslash() {
+        let text = |root: &str| {
+            let wide = space_query_root(Path::new(root));
+            String::from_utf16_lossy(&wide[..wide.len() - 1])
+        };
+        assert_eq!(text(r"X:\"), r"X:\");
+        assert_eq!(text(r"\\nas\share"), r"\\nas\share\");
+    }
+
+    #[test]
+    fn a_root_asked_twice_in_a_moment_is_queried_once() {
+        let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+        let root = PathBuf::from(format!(r"{drive}\"));
+        let spaces = net_spaces(std::slice::from_ref(&root));
+        assert_eq!(spaces.len(), 1);
+        assert_eq!(known_net_space(&root), Some(spaces[0].1));
+        // Asked again at once: the answer just read is given, without another query.
+        assert_eq!(net_spaces(std::slice::from_ref(&root)), spaces);
     }
 
     #[test]

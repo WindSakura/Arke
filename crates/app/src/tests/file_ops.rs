@@ -651,7 +651,8 @@ fn asks_before_recycling_and_before_changing_extensions(cx: &mut TestAppContext)
     });
 }
 
-/// Sidebar disk capacity is refreshed after file operations. Network drives are skipped.
+/// Sidebar disk capacity is refreshed after file operations, network drives included (asked
+/// apart from the local ones).
 #[gpui::test]
 fn disk_space_updates_after_file_operations(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
@@ -699,14 +700,13 @@ fn disk_space_updates_after_file_operations(cx: &mut TestAppContext) {
                 space: Some((60, 100)),
             })
     });
-    assert_eq!(
-        view.update(cx, |v, _| space(v, r"X:\")),
-        Some(PlaceKind::Drive {
-            remote: true,
-            space: None
-        }),
-        "network drives are not queried"
-    );
+    wait_until(cx, &view, "network drive space updated", |v| {
+        space(v, r"X:\")
+            == Some(PlaceKind::Drive {
+                remote: true,
+                space: Some((1, 2)),
+            })
+    });
 }
 
 /// Extraction writes to a real disk, so the FakeFs folder here is a real temp folder under %TEMP%.

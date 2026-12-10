@@ -27,6 +27,8 @@ impl Explorer {
                 // The first places of a window: Quick Access pins from File Explorer (#45).
                 crate::quick_access::refresh(&self.services.shell, places.clone(), cx);
                 self.places = places.into();
+                // The list came without asking any server; network drives get their space now.
+                self.refresh_network_space();
                 self.folder_view_on_places(cx);
                 cx.notify();
             }

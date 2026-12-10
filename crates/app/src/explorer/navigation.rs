@@ -414,9 +414,11 @@ impl Explorer {
 
     /// Refreshes sidebar disk capacity (after delete or copy, on returning to Arke, after emptying
     /// the
-    /// recycle bin). Only drives with capacity bars (local fixed and removable); never network
-    /// drives.
+    /// recycle bin). Local drives with capacity bars (fixed and removable) are read directly;
+    /// network drives are asked apart ([`Self::refresh_network_space`]), so a slow server
+    /// doesn't hold the local ones up.
     pub(crate) fn refresh_disk_space(&self) {
+        self.refresh_network_space();
         let roots: Vec<PathBuf> = self
             .places
             .iter()
@@ -438,6 +440,28 @@ impl Explorer {
         let tx = self.events_tx.clone();
         spawn_thread("disk-space", move || {
             let _ = tx.send(AppEvent::DiskSpace(shell.disk_spaces(&roots)));
+        });
+    }
+
+    /// Asks the servers of the mapped drives and network locations in the sidebar for their
+    /// capacity, off the UI thread and with a time limit (the shell's `network_spaces`).
+    pub(crate) fn refresh_network_space(&self) {
+        let roots: Vec<PathBuf> = self
+            .places
+            .iter()
+            .filter(|p| matches!(p.kind, crate::shell::PlaceKind::Drive { remote: true, .. }))
+            .map(|p| p.path.clone())
+            .collect();
+        if roots.is_empty() {
+            return;
+        }
+        let shell = Arc::clone(&self.services.shell);
+        let tx = self.events_tx.clone();
+        spawn_thread("net-space-read", move || {
+            let spaces = shell.network_spaces(&roots);
+            if !spaces.is_empty() {
+                let _ = tx.send(AppEvent::DiskSpace(spaces));
+            }
         });
     }
 
