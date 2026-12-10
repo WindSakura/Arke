@@ -835,6 +835,10 @@ const SHARED_STATE: &[(&str, &str)] = &[
     ("platform/windows.rs LAST", "log-once guard; never drawn"),
     ("platform/windows.rs LOGGED", "log-once guard; never drawn"),
     (
+        "platform/windows.rs NET_SPACES",
+        "network drives' space as last read; views draw the places, which get it by event",
+    ),
+    (
         "platform/windows.rs UNELEVATED",
         "whether Arke runs elevated, read once",
     ),
