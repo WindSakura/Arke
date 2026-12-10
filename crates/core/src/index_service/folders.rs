@@ -293,6 +293,42 @@ impl IndexService {
         Some(out)
     }
 
+    /// Sizes of the subfolders of `dir` (name, size) as this index has them, without reading the
+    /// disk: for a network location, where a walk would keep its server busy. They are what the
+    /// index last saw (the watcher's changes since applied), so they may be behind the folder.
+    /// A subfolder holding folders the index has no contents for is left out rather than given
+    /// an undercount. `None`: `dir` isn't covered, there is no index yet, the index was cut off
+    /// at its item limit (folders past it would look empty), or cancelled. Background threads
+    /// only.
+    pub fn recorded_child_dir_sizes(
+        &self,
+        dir: &Path,
+        cancel: &AtomicBool,
+    ) -> Option<Vec<(String, crate::dirsize::DirSize)>> {
+        let shared = &self.shared;
+        if !shared
+            .opts
+            .roots
+            .iter()
+            .any(|root| crate::path::is_within(dir, root))
+        {
+            return None;
+        }
+        let index = shared.index.read().clone()?;
+        if shared.opts.max_items.is_some_and(|max| index.len() >= max) {
+            return None;
+        }
+        let overlay = shared.overlay.lock().under(dir);
+        let sizes = index.child_dir_sizes(dir, &overlay, cancel)?;
+        Some(
+            sizes
+                .into_iter()
+                .filter(|child| child.unindexed.is_empty() && child.skipped.is_empty())
+                .map(|child| (child.name, child.size))
+                .collect(),
+        )
+    }
+
     /// Every item below `dir` this index has, with the changes seen since its build, handed to
     /// `found` as the pass finds them (see [`Index::items_under`]): a search below `dir` can take
     /// these instead of walking it. `None` when the index can't stand in for a walk, before

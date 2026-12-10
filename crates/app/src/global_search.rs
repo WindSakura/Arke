@@ -90,6 +90,25 @@ static NET_SERVICES: parking_lot::RwLock<Vec<Arc<IndexService>>> =
 static LOCAL_SERVICE: parking_lot::RwLock<Weak<IndexService>> =
     parking_lot::RwLock::new(Weak::new());
 
+/// Sizes of `dir`'s subfolders (lowercased name, bytes) from the index of the network location
+/// it is in, without asking its server; empty when no network index covers `dir`. Background
+/// threads only.
+pub(crate) fn net_folder_sizes(
+    dir: &std::path::Path,
+    cancel: &AtomicBool,
+) -> std::collections::HashMap<String, u64> {
+    let services = NET_SERVICES.read().clone();
+    services
+        .iter()
+        .find_map(|service| service.recorded_child_dir_sizes(dir, cancel))
+        .map_or_default(|sizes| {
+            sizes
+                .into_iter()
+                .map(|(name, size)| (name.to_lowercase(), size.bytes))
+                .collect()
+        })
+}
+
 /// Everything below `dir` from the index of the drive or network location it is in, handed to
 /// `found` as found, so a search there doesn't walk all of it (#563); `None` when no current
 /// index covers it. Background threads only.

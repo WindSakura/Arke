@@ -1,7 +1,9 @@
 //! Folder sizes (the Size column and selection totals).
 //!
 //! - Computed one by one on a background thread at lowest CPU and I/O priority, only after the
-//!   listing completes and only on local disks (network locations are skipped, like thumbnails).
+//!   listing completes and only on local disks. Network locations are never walked: their
+//!   folders show the sizes the network location's search index has, when it has one
+//!   (`net_folder_sizes`), and nothing otherwise.
 //!   Canceled when the folder changes. At most [`WALKS_AT_ONCE`] walks run at a time across all
 //!   windows and tabs.
 //! - Only subfolders that are needed are computed: the ones drawn on screen (scrolling computes
@@ -275,6 +277,9 @@ struct SizeQueue {
     dir: PathBuf,
     /// Take sizes another tab computed meanwhile (not after F5)
     reuse: bool,
+    /// Walk the subfolders the index doesn't answer for. Not on a network location: there only
+    /// its index is asked, and a folder it lacks stays without a size.
+    walk: bool,
     cancel: AtomicBool,
     /// The queue, and whether a thread is working on it.
     todo: Mutex<(Todo, bool)>,
@@ -441,9 +446,10 @@ impl Explorer {
             return;
         }
         let path = model.path.clone();
-        // Skip network locations; while the local check is still running, wait (it redraws when
-        // done).
-        if !self.media.update(cx, |m, _| m.media_allowed(&path)) {
+        // Network locations aren't walked, only looked up in their index; while the local check
+        // is still running, wait (it redraws when done).
+        let walk = self.media.update(cx, |m, _| m.media_allowed(&path));
+        if !walk && !self.media.update(cx, |m, _| m.known_remote(&path)) {
             return;
         }
         let dirs: Subfolders = model
@@ -478,6 +484,7 @@ impl Explorer {
         self.folder_sizes.queue = Some(Arc::new(SizeQueue {
             dir: path,
             reuse,
+            walk,
             cancel: AtomicBool::new(false),
             todo: Mutex::default(),
         }));
@@ -690,14 +697,18 @@ impl Explorer {
             let path = &queue.dir;
             let cancel = &queue.cancel;
             // The index answers the whole folder in one pass (subfolders it lacks are walked).
-            let indexed: HashMap<String, u64> = index
-                .and_then(|svc| svc.child_dir_sizes(path, cancel))
-                .map_or_default(|sizes| {
-                    sizes
-                        .into_iter()
-                        .map(|(name, size)| (name.to_lowercase(), size.bytes))
-                        .collect()
-                });
+            let indexed: HashMap<String, u64> = if queue.walk {
+                index
+                    .and_then(|svc| svc.child_dir_sizes(path, cancel))
+                    .map_or_default(|sizes| {
+                        sizes
+                            .into_iter()
+                            .map(|(name, size)| (name.to_lowercase(), size.bytes))
+                            .collect()
+                    })
+            } else {
+                crate::global_search::net_folder_sizes(path, cancel)
+            };
             loop {
                 let next = {
                     let mut guard = queue.todo.lock();
@@ -721,6 +732,11 @@ impl Explorer {
                     shared.put(full, bytes, modified);
                     worker.current = None;
                     worker.send(name, Some(bytes));
+                    continue;
+                }
+                if !queue.walk {
+                    worker.current = None;
+                    worker.send(name, None);
                     continue;
                 }
                 let Some(slot) = shared.walk_slot(cancel) else {
