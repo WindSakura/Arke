@@ -1640,7 +1640,8 @@ mod tests {
 
     #[test]
     fn finds_the_update_key_built_into_arke() {
-        assert_eq!(arke_keys().unwrap().len(), 1);
+        // Arke's own key and the key of the fork this build updates from.
+        assert_eq!(arke_keys().unwrap().len(), 2);
     }
 
     /// A key Arke doesn't know stops the release before anything is uploaded.
