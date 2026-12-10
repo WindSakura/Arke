@@ -118,6 +118,29 @@ fn the_sort_flyout_sorts_the_list(cx: &mut TestAppContext) {
     assert!(!is_open(&view, cx));
 }
 
+/// Choosing None removes the group headers without clearing the current sort.
+#[gpui::test]
+fn the_sort_flyout_can_turn_grouping_off(cx: &mut TestAppContext) {
+    let (view, cx) = sized_folder(cx);
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+    click(cx, "sort-options");
+    click(cx, "sort-by-size");
+    wait_until(cx, &view, "largest first", |v| {
+        names(v) == ["b.txt", "a.txt", "c.jpg"]
+    });
+    let sort = view.update(cx, |v, _| v.sort);
+
+    click(cx, "group-by-sort");
+    wait_until(cx, &view, "group headers", |v| v.groups().is_some());
+    click(cx, "group-by-none");
+    wait_until(cx, &view, "flat list", |v| v.groups().is_none());
+    assert_eq!(view.update(cx, |v, _| v.sort), sort);
+    assert_eq!(
+        view.update(cx, |v, _| view_names(v)),
+        ["b.txt", "a.txt", "c.jpg"]
+    );
+}
+
 /// Icons have no headers: the flyout sorts them, and Details shows the same sort afterwards.
 #[gpui::test]
 fn the_sort_flyout_works_in_icons_view(cx: &mut TestAppContext) {

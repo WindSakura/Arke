@@ -395,6 +395,8 @@ pub(super) enum Choice {
     SortBy(arke_core::SortColumn),
     /// Sort: ascending (`true`) or descending.
     SortOrder(bool),
+    /// Sort: group by the sort column (`true`) or leave items ungrouped.
+    GroupBySort(bool),
     /// View options: a layout.
     Layout(ViewMode),
     /// View options: the icon size slider.
@@ -447,7 +449,7 @@ impl Explorer {
     /// The open flyout's choices, in order; none while neither is open.
     pub(super) fn flyout_choices(&self) -> Vec<Choice> {
         if self.sort_options.is_open() {
-            super::sortopts::sort_choices()
+            self.sort_choices()
         } else if self.view_options.is_open() {
             self.view_choices()
         } else {
@@ -582,6 +584,9 @@ impl Explorer {
             _ => return,
         };
         self.flyout.at = to;
+        if self.sort_options.is_open() {
+            self.sort_options.scroll_to_choice(to);
+        }
         cx.stop_propagation();
         cx.notify();
     }
@@ -604,6 +609,7 @@ impl Explorer {
         match choice {
             Choice::SortBy(column) => self.pick_sort_column(column, cx),
             Choice::SortOrder(ascending) => self.pick_sort_direction(ascending, cx),
+            Choice::GroupBySort(grouped) => pick_grouping(grouped, cx),
             Choice::Layout(ViewMode::Details) => {
                 self.view_details(&super::ViewDetails, window, cx);
             }
@@ -620,6 +626,11 @@ impl Explorer {
             Choice::Switch(switch) => change(cx, |s| switch.flip(s)),
         }
     }
+}
+
+/// Sets the same grouping preference as View options.
+pub(super) fn pick_grouping(grouped: bool, cx: &mut App) {
+    change(cx, |s| s.group_rows = grouped);
 }
 
 /// Changes the settings (every tab follows).

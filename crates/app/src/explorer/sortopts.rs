@@ -2,10 +2,10 @@
 //! sort menu: the columns the list can be sorted by, the current one checked, then Ascending and
 //! Descending. Icons and Columns have no column headers, so this is how they are sorted; in
 //! Details it is the same as the headers. The background menu's "Sort by" submenu offers the same
-//! choices (`explorer/menu/build.rs`).
+//! sort choices (`explorer/menu/build.rs`). The flyout also controls grouping in Details and Icons.
 //!
-//! A choice goes through [`Explorer::set_sort`], as a header click does: the list resorts and the
-//! sort is remembered for the folder. The flyout stays open, so a column and a direction can be
+//! A sort choice goes through [`Explorer::set_sort`], as a header click does: the list resorts and
+//! the sort is remembered for the folder. The flyout stays open, so a column and a direction can be
 //! picked in a row; clicking outside or Esc closes it. It is only built while open. From the
 //! keyboard it works as `explorer/toolbar.rs` says (#322).
 
@@ -13,13 +13,13 @@ use std::borrow::Cow;
 
 use arke_core::{SortColumn, SortSpec};
 use gpui::{
-    AnyElement, ClickEvent, Context, ElementId, MouseButton, MouseDownEvent, Window, anchored,
-    deferred, div, point, prelude::*, px, svg,
+    AnyElement, ClickEvent, Context, ElementId, MouseButton, MouseDownEvent, ScrollHandle, Window,
+    anchored, deferred, div, point, prelude::*, px, svg,
 };
 use rust_i18n::t;
 
-use super::Explorer;
 use super::toolbar::{Choice, Mark, ToolbarStop as _};
+use super::{Explorer, ViewMode};
 use crate::a11y::A11yExt as _;
 use crate::assets::Icon;
 use crate::theme;
@@ -70,27 +70,20 @@ const fn column_key(column: SortColumn) -> &'static str {
     }
 }
 
-/// The flyout's choices in order: the columns, then the directions.
-pub(super) fn sort_choices() -> Vec<Choice> {
-    SORT_COLUMNS
-        .into_iter()
-        .map(Choice::SortBy)
-        .chain([Choice::SortOrder(true), Choice::SortOrder(false)])
-        .collect()
-}
-
 /// The sort flyout's own state: whether it is open and its fade out. Only this module changes
 /// it; the toolbar and tests ask whether it is open.
 pub(crate) struct SortOptions {
     open: bool,
+    scroll: ScrollHandle,
     /// Just closed and fading out.
     closing: Option<crate::motion::Leaving<()>>,
 }
 
 impl SortOptions {
-    pub(super) const fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             open: false,
+            scroll: ScrollHandle::new(),
             closing: None,
         }
     }
@@ -99,9 +92,24 @@ impl SortOptions {
     pub(crate) const fn is_open(&self) -> bool {
         self.open
     }
+
+    /// Keeps the focused choice visible in a short window.
+    pub(super) fn scroll_to_choice(&self, at: usize) {
+        self.scroll.scroll_to_item(at);
+    }
 }
 
 impl Explorer {
+    /// The flyout's choices in order: the columns, directions, then grouping where supported.
+    pub(super) fn sort_choices(&self) -> Vec<Choice> {
+        let mut choices: Vec<_> = SORT_COLUMNS.into_iter().map(Choice::SortBy).collect();
+        choices.extend([Choice::SortOrder(true), Choice::SortOrder(false)]);
+        if matches!(self.view_mode, ViewMode::Details | ViewMode::Icons) {
+            choices.extend([Choice::GroupBySort(true), Choice::GroupBySort(false)]);
+        }
+        choices
+    }
+
     /// Opens or closes the flyout from the keyboard or a screen reader: open, it takes the focus
     /// on the column sorted by.
     fn toggle_sort_options_by_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -110,6 +118,9 @@ impl Explorer {
             .iter()
             .position(|c| *c == self.sort.column)
             .unwrap_or(0);
+        if self.sort_options.open {
+            self.sort_options.scroll_to_choice(at);
+        }
         self.flyout_by_key(self.sort_options.open, at, "sort-options", window, cx);
     }
 
@@ -119,6 +130,7 @@ impl Explorer {
             // One flyout at a time.
             self.close_view_options(cx);
             self.sort_options.open = true;
+            self.sort_options.scroll.set_offset(point(px(0.), px(0.)));
             self.sort_options.closing = None;
             cx.notify();
         }
@@ -274,7 +286,7 @@ impl Explorer {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let sort = self.sort;
-        let choices = sort_choices();
+        let choices = self.sort_choices();
         let mark =
             |choice: Choice| self.flyout_mark(choices.iter().position(|c| *c == choice), window);
         let columns: Vec<AnyElement> = SORT_COLUMNS
@@ -299,26 +311,57 @@ impl Explorer {
                 } else {
                     ("descending", t!("settings.descending"))
                 };
-                choice_row(
-                    ("sort-order", usize::from(ascending)).into(),
-                    format!("sort-{key}"),
-                    label,
-                    (
-                        sort.ascending == ascending,
-                        mark(Choice::SortOrder(ascending)),
-                    ),
-                    cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.pick_sort_direction(ascending, cx);
-                    }),
-                )
+                div()
+                    .flex_none()
+                    .when(ascending, |d| d.child(section_divider()))
+                    .child(choice_row(
+                        ("sort-order", usize::from(ascending)).into(),
+                        format!("sort-{key}"),
+                        label,
+                        (
+                            sort.ascending == ascending,
+                            mark(Choice::SortOrder(ascending)),
+                        ),
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.pick_sort_direction(ascending, cx);
+                        }),
+                    ))
+                    .into_any_element()
             })
             .collect();
+        let grouping = [true, false].into_iter().filter_map(|grouped| {
+            let choice = Choice::GroupBySort(grouped);
+            if !choices.contains(&choice) {
+                return None;
+            }
+            let (id, label) = if grouped {
+                ("group-by-sort", t!("view.group_by_sort_column"))
+            } else {
+                ("group-by-none", t!("settings.value_none"))
+            };
+            Some(
+                div()
+                    .flex_none()
+                    .when(grouped, |d| {
+                        d.child(section_divider())
+                            .child(super::viewopts::section_label(t!("view.group_by")))
+                    })
+                    .child(choice_row(
+                        id.into(),
+                        id.to_owned(),
+                        label,
+                        (self.display.group_rows == grouped, mark(choice)),
+                        move |_, _, cx| super::toolbar::pick_grouping(grouped, cx),
+                    )),
+            )
+        });
         div()
             .id("sort-options-panel")
             .a11y(gpui::Role::Dialog, t!("view.sort"))
             .map(|d| self.flyout_keys(self.sort_options.open, d, window, cx))
             .occlude()
             .w(panel_w())
+            .max_h(window.viewport_size().height - theme::s_8() - theme::s_8())
             .p(theme::s_8())
             .flex()
             .flex_col()
@@ -328,11 +371,30 @@ impl Explorer {
             .shadow(theme::elev_3())
             .text_size(theme::fs_14())
             .text_color(theme::text())
-            .child(super::viewopts::section_label(t!("settings.sort_by")))
-            .children(columns)
-            .child(div().my(theme::s_4()).h(px(1.)).bg(theme::line()))
-            .children(directions)
+            .child(
+                div()
+                    .flex_none()
+                    .child(super::viewopts::section_label(t!("settings.sort_by"))),
+            )
+            // One child per keyboard choice, including any divider and heading above the row.
+            .child(
+                div()
+                    .id("sort-options-rows")
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .gap(theme::s_2())
+                    .overflow_y_scroll()
+                    .track_scroll(&self.sort_options.scroll)
+                    .children(columns)
+                    .children(directions)
+                    .children(grouping),
+            )
     }
+}
+
+fn section_divider() -> impl IntoElement {
+    div().my(theme::s_4()).h(px(1.)).bg(theme::line())
 }
 
 /// One choice in the flyout: a check when it is the current one, then its name; `(claim, ring)`:

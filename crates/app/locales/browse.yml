@@ -887,6 +887,28 @@ view.sort:
   ru: "Сортировка"
   fr: "Trier"
   ko: "정렬"
+view.group_by:
+  en: Group by
+  zh-TW: 分組方式
+  zh-CN: 分组方式
+  de: Gruppieren nach
+  es: Agrupar por
+  pt-BR: Agrupar por
+  ja: グループ化
+  ru: "Группировка"
+  fr: "Grouper par"
+  ko: "그룹화"
+view.group_by_sort_column:
+  en: Sort column
+  zh-TW: 排序欄位
+  zh-CN: 排序列
+  de: Sortierspalte
+  es: Columna de ordenación
+  pt-BR: Coluna de ordenação
+  ja: 並べ替えの列
+  ru: "Столбец сортировки"
+  fr: "Colonne de tri"
+  ko: "정렬 열"
 view.layout:
   en: Layout
   zh-TW: 版面配置

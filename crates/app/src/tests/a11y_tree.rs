@@ -1751,7 +1751,15 @@ fn the_sort_flyout_works_from_the_keyboard(cx: &mut TestAppContext) {
         "the flyout stays, the focus too"
     );
     cx.simulate_keystrokes("end");
-    assert_eq!(choice(cx).1, t!("settings.descending"), "End: the last");
+    assert_eq!(choice(cx).1, t!("settings.value_none"), "End: the last");
+    cx.simulate_keystrokes("up");
+    assert_eq!(choice(cx).1, t!("view.group_by_sort_column"));
+    press(cx, "enter");
+    assert!(settings_now(cx).group_rows);
+    cx.simulate_keystrokes("end");
+    press(cx, "enter");
+    assert!(!settings_now(cx).group_rows);
+    assert_eq!(choice(cx).2, "True", "None is checked");
     cx.simulate_keystrokes("escape");
     assert!(
         !view.update(cx, |v, _| v.sort_options.is_open()),
