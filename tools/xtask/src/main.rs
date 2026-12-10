@@ -324,6 +324,15 @@ fn next_version(changes: &[Change]) -> Result<(u64, u64, u64)> {
 }
 
 /// Today's date (UTC) as YYYYMMDD.
+/// What a nightly version ends in: today's date, or `ARKE_NIGHTLY_STAMP` (digits only) when a
+/// workflow builds more than once a day and each build must be newer than the last.
+fn nightly_stamp() -> String {
+    std::env::var("ARKE_NIGHTLY_STAMP")
+        .ok()
+        .filter(|stamp| !stamp.is_empty() && stamp.bytes().all(|b| b.is_ascii_digit()))
+        .unwrap_or_else(today)
+}
+
 fn today() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -441,7 +450,7 @@ fn release_version(channel: &str, args: &[String]) -> Result<String> {
         "nightly" => Ok(format!(
             "{}-nightly.{}",
             fmt_triple(next_version(&changes)?),
-            today()
+            nightly_stamp()
         )),
         other => bail!("unknown channel: {other} (stable, rc, nightly)"),
     }
