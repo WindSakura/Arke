@@ -1113,8 +1113,8 @@ pub(crate) struct DisplayPrefs {
     pub(crate) show_checkboxes: bool,
     /// The status row at the paper's bottom, with the item count (settings, #528).
     pub(crate) status_chip: bool,
-    /// Group details view by sort column (settings).
-    pub(crate) group_rows: bool,
+    /// Default grouping for folders without an explicit choice (settings).
+    group_rows: bool,
     /// Show thumbnails in the grid (settings).
     pub(crate) show_thumbnails: bool,
     /// Read images and exe icons on network locations too (settings, off by default).
@@ -1489,10 +1489,8 @@ impl Explorer {
         self.display.show_extensions = settings.show_extensions;
         self.display.show_checkboxes = settings.show_checkboxes;
         self.display.status_chip = settings.status_chip;
-        if self.display.group_rows != settings.group_rows {
-            self.display.group_rows = settings.group_rows;
-            self.ensure_sorted(cx);
-        }
+        let was_grouped = self.group_rows();
+        self.display.group_rows = settings.group_rows;
         self.display.show_thumbnails = settings.show_thumbnails;
         self.display.network_thumbnails = settings.network_thumbnails;
         self.display.place_names = settings.place_names.clone();
@@ -1541,6 +1539,9 @@ impl Explorer {
                     self.set_view_mode(defaults.1, cx);
                 }
             }
+        }
+        if self.group_rows() != was_grouped {
+            self.ensure_sorted(cx);
         }
         let show_hidden = settings.show_hidden;
         // Hidden rules (dotfiles, protected system files) live in core; set them and check whether

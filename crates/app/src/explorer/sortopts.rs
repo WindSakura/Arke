@@ -329,32 +329,37 @@ impl Explorer {
                     .into_any_element()
             })
             .collect();
-        let grouping = [true, false].into_iter().filter_map(|grouped| {
-            let choice = Choice::GroupBySort(grouped);
-            if !choices.contains(&choice) {
-                return None;
-            }
-            let (id, label) = if grouped {
-                ("group-by-sort", t!("view.group_by_sort_column"))
-            } else {
-                ("group-by-none", t!("settings.value_none"))
-            };
-            Some(
-                div()
-                    .flex_none()
-                    .when(grouped, |d| {
-                        d.child(section_divider())
-                            .child(super::viewopts::section_label(t!("view.group_by")))
-                    })
-                    .child(choice_row(
-                        id.into(),
-                        id.to_owned(),
-                        label,
-                        (self.display.group_rows == grouped, mark(choice)),
-                        move |_, _, cx| super::toolbar::pick_grouping(grouped, cx),
-                    )),
-            )
-        });
+        let grouping: Vec<_> = [true, false]
+            .into_iter()
+            .filter_map(|grouped| {
+                let choice = Choice::GroupBySort(grouped);
+                if !choices.contains(&choice) {
+                    return None;
+                }
+                let (id, label) = if grouped {
+                    ("group-by-sort", t!("view.group_by_sort_column"))
+                } else {
+                    ("group-by-none", t!("settings.value_none"))
+                };
+                Some(
+                    div()
+                        .flex_none()
+                        .when(grouped, |d| {
+                            d.child(section_divider())
+                                .child(super::viewopts::section_label(t!("view.group_by")))
+                        })
+                        .child(choice_row(
+                            id.into(),
+                            id.to_owned(),
+                            label,
+                            (self.group_rows() == grouped, mark(choice)),
+                            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.pick_grouping(grouped, cx);
+                            }),
+                        )),
+                )
+            })
+            .collect();
         div()
             .id("sort-options-panel")
             .a11y(gpui::Role::Dialog, t!("view.sort"))

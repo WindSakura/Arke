@@ -1755,10 +1755,11 @@ fn the_sort_flyout_works_from_the_keyboard(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("up");
     assert_eq!(choice(cx).1, t!("view.group_by_sort_column"));
     press(cx, "enter");
-    assert!(settings_now(cx).group_rows);
+    assert!(view.update(cx, |v, _| v.group_rows()));
+    assert!(!settings_now(cx).group_rows, "the default is untouched");
     cx.simulate_keystrokes("end");
     press(cx, "enter");
-    assert!(!settings_now(cx).group_rows);
+    assert!(!view.update(cx, |v, _| v.group_rows()));
     assert_eq!(choice(cx).2, "True", "None is checked");
     cx.simulate_keystrokes("escape");
     assert!(
@@ -1846,9 +1847,18 @@ fn the_view_options_flyout_works_from_the_keyboard(cx: &mut TestAppContext) {
         focused(&tree(cx)),
         ("Switch".to_owned(), t!("settings.group_rows").into_owned())
     );
-    let grouped = settings_now(cx).group_rows;
+    let grouped = view.update(cx, |v, _| v.group_rows());
     press(cx, "space");
-    assert_eq!(settings_now(cx).group_rows, !grouped, "Space flips it");
+    assert_eq!(
+        view.update(cx, |v, _| v.group_rows()),
+        !grouped,
+        "Space flips it"
+    );
+    assert_eq!(
+        settings_now(cx).group_rows,
+        grouped,
+        "the default is untouched"
+    );
     cx.simulate_keystrokes("escape");
     assert!(
         !view.update(cx, |v, _| v.view_options.is_open()),

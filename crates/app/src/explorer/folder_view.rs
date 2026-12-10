@@ -2,11 +2,11 @@
 //!
 //! Rules, with "Remember view for each folder" on:
 //! - Opening a folder (new tab, back/forward, path bar, sidebar, double-click) shows its remembered
-//!   view, icon size and sort, or the Settings defaults when it has none. Refreshing changes nothing.
-//! - Picking a view or sort records it for the folder shown. Leaving a folder records nothing.
+//!   view, icon size, sort and grouping, or the Settings defaults. Refreshing changes nothing.
+//! - Picking a view, sort or grouping records it for the folder shown. Leaving records nothing.
 //! - Search results neither record nor apply: they aren't a folder.
 //! - Columns view is a way of browsing: moving to the parent, a subfolder or a sibling (what the
-//!   columns themselves do) keeps the columns and the sort instead of switching per folder.
+//!   columns themselves do) keeps the columns layout but uses the destination's sort.
 //! - Downloads, with no remembered view, opens by Date modified, newest first, as in File Explorer
 //!   (found by its known folder, not its name). A view the user picked there always wins.
 //! - New defaults in Settings reach tabs showing a folder without a remembered view; remembered
@@ -32,6 +32,7 @@ struct Before {
     sort: SortSpec,
     view: ViewMode,
     icons: IconSize,
+    group_rows: Option<bool>,
     applied: bool,
     downloads: bool,
 }
@@ -68,6 +69,8 @@ pub(super) struct State {
     enabled: bool,
     /// The current sort and view came from, or were saved to, the memory for this folder
     applied: bool,
+    /// The folder's explicit grouping choice, if any.
+    group_rows: Option<bool>,
     /// The current sort is the Downloads default (newest first): nothing remembered or picked
     downloads: bool,
     /// `FolderViewStore::resets` last seen
@@ -87,6 +90,7 @@ impl State {
         Self {
             enabled,
             applied: false,
+            group_rows: None,
             downloads: false,
             resets: store.resets(),
             loaded: store.loaded(),
@@ -101,6 +105,30 @@ impl State {
 }
 
 impl Explorer {
+    /// The current folder's grouping, falling back to the setting for uncustomized folders.
+    pub(crate) fn group_rows(&self) -> bool {
+        self.folder_view.group_rows.unwrap_or(self.display.group_rows)
+    }
+
+    /// Changes grouping without changing the sort column or its direction.
+    pub(crate) fn pick_grouping(&mut self, grouped: bool, cx: &mut Context<Self>) {
+        if self.search.mode {
+            return;
+        }
+        if !self.folder_view.enabled {
+            crate::settings::SettingsStore::global(cx)
+                .update(cx, |s, cx| s.update(|s| s.group_rows = grouped, cx));
+            return;
+        }
+        if self.folder_view.group_rows == Some(grouped) {
+            return;
+        }
+        self.folder_view.group_rows = Some(grouped);
+        self.remember_folder_view(cx);
+        self.ensure_sorted(cx);
+        cx.notify();
+    }
+
     const fn spec_of(&self, view: FolderView) -> SortSpec {
         SortSpec {
             column: view.column,
@@ -144,6 +172,7 @@ impl Explorer {
                 sort: self.sort,
                 view: self.view_mode,
                 icons: self.icons.size,
+                group_rows: self.folder_view.group_rows,
                 applied: self.folder_view.applied,
                 downloads: self.folder_view.downloads,
             });
@@ -155,10 +184,12 @@ impl Explorer {
     }
 
     fn apply_folder_view(&mut self, target: &Path, cx: &mut Context<Self>) {
-        if !self.folder_view.enabled || self.columns_move(target) {
+        if !self.folder_view.enabled {
             return;
         }
+        let keep_columns = self.columns_move(target);
         let remembered = FolderViewStore::global(cx).update(cx, |s, _| s.lookup(target));
+        self.folder_view.group_rows = remembered.and_then(|v| v.group_rows);
         let (sort, view) = match remembered {
             Some(v) => (self.spec_of(v), v.view),
             None => self.unremembered_view(target),
@@ -168,8 +199,10 @@ impl Explorer {
         // Only the field: the listing about to be requested comes sorted this way, and the folder
         // being left shouldn't be re-sorted for the moment it stays on screen.
         self.sort = sort;
-        self.set_icon_size(remembered.map_or(self.folder_view.defaults.2, |v| v.icons));
-        self.set_view_mode(view, cx);
+        if !keep_columns {
+            self.set_icon_size(remembered.map_or(self.folder_view.defaults.2, |v| v.icons));
+            self.set_view_mode(view, cx);
+        }
     }
 
     /// Whether `path` is the Downloads known folder (from the places loaded off the UI thread; none
@@ -198,8 +231,7 @@ impl Explorer {
 
     /// Columns view moving the way the columns do (to the parent, a subfolder, a folder next to
     /// this one in the parent column, or another drive from a drive root). Switching views on
-    /// every such step would throw the user out of the columns, so these keep the tab's view and
-    /// sort.
+    /// every such step would throw the user out of the columns, so these keep the tab's layout.
     fn columns_move(&self, target: &Path) -> bool {
         if self.view_mode != ViewMode::Columns {
             return false;
@@ -227,8 +259,13 @@ impl Explorer {
     /// The navigation failed and the tab stays where it was: put that folder's view back.
     pub(super) fn folder_view_on_fail(&mut self, pending: PendingView, cx: &mut Context<Self>) {
         if let Some(before) = pending.before {
-            self.folder_view.applied = before.applied;
-            self.folder_view.downloads = before.downloads;
+            self.folder_view.applied = self.folder_view.enabled && before.applied;
+            self.folder_view.downloads = self.folder_view.enabled && before.downloads;
+            self.folder_view.group_rows = if self.folder_view.enabled {
+                before.group_rows
+            } else {
+                None
+            };
             self.sort = before.sort;
             self.set_icon_size(before.icons);
             self.set_view_mode(before.view, cx);
@@ -257,6 +294,7 @@ impl Explorer {
             column: self.sort.column,
             ascending: self.sort.ascending,
             then: self.sort.then,
+            group_rows: self.folder_view.group_rows,
         };
         FolderViewStore::global(cx).update(cx, |s, cx| s.record(&path, view, cx));
     }
@@ -269,6 +307,9 @@ impl Explorer {
             // Off: back to a view of the tab's own, nothing is "remembered" anymore
             self.folder_view.applied &= enabled;
             self.folder_view.downloads &= enabled;
+            if !enabled {
+                self.folder_view.group_rows = None;
+            }
         }
         match (self.folder_view.enabled, self.folder_view.applied) {
             (false, _) => DefaultsPolicy::FollowUnchanged,
@@ -290,7 +331,14 @@ impl Explorer {
         };
         if resets != self.folder_view.resets {
             self.folder_view.resets = resets;
-            if self.folder_view.applied {
+            if let Some(pending) = &mut self.pending {
+                pending.folder_view.record = false;
+                if let Some(before) = &mut pending.folder_view.before {
+                    before.group_rows = None;
+                }
+            }
+            let grouping_was_picked = self.folder_view.group_rows.take().is_some();
+            if self.folder_view.applied || grouping_was_picked {
                 self.folder_view.applied = false;
                 let here = self.display_path().map(Path::to_path_buf);
                 let (sort, view) = here.as_deref().map_or(
@@ -308,11 +356,13 @@ impl Explorer {
             if self.folder_view.enabled
                 && !self.folder_view.applied
                 && !self.search.mode
+                && !self.pending.as_ref().is_some_and(|p| p.folder_view.record)
                 && let Some(path) = self.display_path().map(Path::to_path_buf)
             {
                 if let Some(view) = store.update(cx, |s, _| s.lookup(&path)) {
                     self.folder_view.applied = true;
                     self.folder_view.downloads = false;
+                    self.folder_view.group_rows = view.group_rows;
                     let sort = self.spec_of(view);
                     self.show_view(sort, view.view, view.icons, cx);
                 } else {
@@ -366,6 +416,8 @@ impl Explorer {
         }
         self.set_icon_size(icons);
         self.set_view_mode(view, cx);
+        // A grouping-only change can also affect the order (date sections).
+        self.ensure_sorted(cx);
         cx.notify();
     }
 }

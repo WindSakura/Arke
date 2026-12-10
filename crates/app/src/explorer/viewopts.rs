@@ -6,8 +6,8 @@
 //! - Icons: the icon size slider, any size from small to 256 px (`explorer/icons.rs`); Photos:
 //!   the same slider sizes the pictures (`explorer/photos.rs`);
 //!   Details: row density (not in split panes, whose rows are tighter unless compact);
-//! - switches for grouping, the Details tree, hidden items and file name extensions. They are the
-//!   same settings as in Settings, so every tab follows.
+//! - switches for grouping, the Details tree, hidden items and file name extensions. Grouping is
+//!   remembered for this folder; the other switches are app settings, so every tab follows.
 //!
 //! Clicking outside or Esc closes it. Opened with the mouse, nothing here takes focus away from the
 //! list, so the keyboard keeps working while it is open; opened from the keyboard or by a screen
@@ -103,7 +103,7 @@ impl Explorer {
             ViewMode::Details | ViewMode::Columns => {}
         }
         // The photo wall has its timeline instead of groups.
-        if !matches!(mode, ViewMode::Columns | ViewMode::Photos) {
+        if !self.search.mode && !matches!(mode, ViewMode::Columns | ViewMode::Photos) {
             choices.push(Choice::Switch(ViewSwitch::GroupRows));
         }
         if mode == ViewMode::Details {
@@ -319,7 +319,17 @@ impl Explorer {
         let toggles: Vec<AnyElement> = choices
             .iter()
             .filter_map(|&choice| match choice {
-                Choice::Switch(switch) => Some(toggle_row(switch, &settings, mark(choice))),
+                Choice::Switch(switch) => {
+                    let view = cx.entity().downgrade();
+                    Some(toggle_row(
+                        switch,
+                        switch.on(self, &settings),
+                        mark(choice),
+                        move |on, _, cx| {
+                            let _ = view.update(cx, |this, cx| this.set_view_switch(switch, on, cx));
+                        },
+                    ))
+                }
                 _ => None,
             })
             .collect();
@@ -550,7 +560,12 @@ fn density_block(density: Density, marks: [Mark; 3]) -> AnyElement {
 
 /// A switch row: label (and a one-line description), an optional shortcut, the switch.
 /// `(claim, ring)`: the keyboard is on the switch.
-fn toggle_row(switch: ViewSwitch, settings: &Settings, (claim, ring): Mark) -> AnyElement {
+fn toggle_row(
+    switch: ViewSwitch,
+    on: bool,
+    (claim, ring): Mark,
+    on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> AnyElement {
     let (id, label, desc, shortcut) = match switch {
         ViewSwitch::GroupRows => ("vo-group-rows", t!("settings.group_rows"), None, None),
         ViewSwitch::DetailsTree => (
@@ -572,7 +587,6 @@ fn toggle_row(switch: ViewSwitch, settings: &Settings, (claim, ring): Mark) -> A
             None,
         ),
     };
-    let on = switch.on(settings);
     // The switch is named after the row for screen readers (#322).
     let a11y = crate::a11y::active();
     let spoken = desc
@@ -611,7 +625,7 @@ fn toggle_row(switch: ViewSwitch, settings: &Settings, (claim, ring): Mark) -> A
         .child(div().flex_none().child(crate::workspace::flyout_switch(
             id,
             on,
-            move |s| switch.flip(s),
+            on_toggle,
             claim,
         )))
         .when(a11y, |d| d.child(crate::a11y::end_label_scope()))

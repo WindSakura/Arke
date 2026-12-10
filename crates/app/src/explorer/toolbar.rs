@@ -407,7 +407,7 @@ pub(super) enum Choice {
     Switch(ViewSwitch),
 }
 
-/// The view options flyout's switches (the same settings as in Settings).
+/// The view options flyout's switches.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ViewSwitch {
     /// Group rows (not in Columns).
@@ -422,22 +422,12 @@ pub(super) enum ViewSwitch {
 
 impl ViewSwitch {
     /// Whether it is on.
-    pub(super) const fn on(self, s: &Settings) -> bool {
+    pub(super) fn on(self, view: &Explorer, s: &Settings) -> bool {
         match self {
-            Self::GroupRows => s.group_rows,
+            Self::GroupRows => view.group_rows(),
             Self::DetailsTree => s.details_tree,
             Self::ShowHidden => s.show_hidden,
             Self::ShowExtensions => s.show_extensions,
-        }
-    }
-
-    /// Turns it the other way.
-    pub(super) const fn flip(self, s: &mut Settings) {
-        match self {
-            Self::GroupRows => s.group_rows = !s.group_rows,
-            Self::DetailsTree => s.details_tree = !s.details_tree,
-            Self::ShowHidden => s.show_hidden = !s.show_hidden,
-            Self::ShowExtensions => s.show_extensions = !s.show_extensions,
         }
     }
 }
@@ -609,7 +599,7 @@ impl Explorer {
         match choice {
             Choice::SortBy(column) => self.pick_sort_column(column, cx),
             Choice::SortOrder(ascending) => self.pick_sort_direction(ascending, cx),
-            Choice::GroupBySort(grouped) => pick_grouping(grouped, cx),
+            Choice::GroupBySort(grouped) => self.pick_grouping(grouped, cx),
             Choice::Layout(ViewMode::Details) => {
                 self.view_details(&super::ViewDetails, window, cx);
             }
@@ -623,14 +613,23 @@ impl Explorer {
             // The arrows move it.
             Choice::IconSize => {}
             Choice::Density(density) => change(cx, |s| s.density = density),
-            Choice::Switch(switch) => change(cx, |s| switch.flip(s)),
+            Choice::Switch(switch) => {
+                let settings = crate::settings::SettingsStore::global(cx);
+                let on = switch.on(self, &settings.read(cx).settings);
+                self.set_view_switch(switch, !on, cx);
+            }
         }
     }
-}
 
-/// Sets the same grouping preference as View options.
-pub(super) fn pick_grouping(grouped: bool, cx: &mut App) {
-    change(cx, |s| s.group_rows = grouped);
+    /// Grouping belongs to the folder; the other switches are app settings.
+    pub(super) fn set_view_switch(&mut self, switch: ViewSwitch, on: bool, cx: &mut Context<Self>) {
+        match switch {
+            ViewSwitch::GroupRows => self.pick_grouping(on, cx),
+            ViewSwitch::DetailsTree => change(cx, |s| s.details_tree = on),
+            ViewSwitch::ShowHidden => change(cx, |s| s.show_hidden = on),
+            ViewSwitch::ShowExtensions => change(cx, |s| s.show_extensions = on),
+        }
+    }
 }
 
 /// Changes the settings (every tab follows).

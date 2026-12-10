@@ -65,6 +65,7 @@ fn view_and_sort_are_remembered_per_folder(cx: &mut TestAppContext) {
             column: SortColumn::Size,
             ascending: false,
             then: [None; 2],
+            group_rows: None,
         })
     );
 
@@ -85,6 +86,40 @@ fn view_and_sort_are_remembered_per_folder(cx: &mut TestAppContext) {
     wait_until(cx, &view, "forward to b", loaded(r"C:\b"));
     assert_eq!(view_mode(&view, cx), ViewMode::Details);
     assert_eq!(remembered_count(cx), 1);
+}
+
+/// Independent grouping and sorting, including an explicit None when the default is on.
+#[gpui::test]
+fn grouping_and_sort_are_independent_between_folders(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, two_folders(), Arc::default(), r"C:\a");
+    wait_until(cx, &view, "load a", loaded(r"C:\a"));
+    view.update(cx, |v, cx| {
+        v.set_sort(by_size_descending(), cx);
+        v.pick_grouping(true, cx);
+    });
+    assert!(view.update(cx, |v, _| v.groups().is_some()));
+
+    go(&view, cx, r"C:\b");
+    assert_eq!(sort_of(&view, cx), (SortColumn::Name, true));
+    assert!(view.update(cx, |v, _| v.groups().is_none()));
+    view.update(cx, |v, cx| {
+        v.set_sort(SortSpec::by(SortColumn::Modified, true, false), cx);
+        v.pick_grouping(false, cx);
+    });
+    change_settings(cx, |s| s.group_rows = true);
+    assert!(view.update(cx, |v, _| v.groups().is_none()));
+    assert_eq!(remembered(cx, r"C:\b").unwrap().group_rows, Some(false));
+
+    cx.simulate_keystrokes("alt-left");
+    wait_until(cx, &view, "back to a", loaded(r"C:\a"));
+    assert_eq!(sort_of(&view, cx), (SortColumn::Size, false));
+    assert!(view.update(cx, |v, _| v.groups().is_some()));
+    assert_eq!(remembered(cx, r"C:\a").unwrap().group_rows, Some(true));
+
+    cx.simulate_keystrokes("alt-right");
+    wait_until(cx, &view, "forward to b", loaded(r"C:\b"));
+    assert_eq!(sort_of(&view, cx), (SortColumn::Modified, true));
+    assert!(view.update(cx, |v, _| v.groups().is_none()));
 }
 
 /// A folder opened in a new tab comes up the way it was left in another tab.
@@ -243,14 +278,18 @@ fn reset_forgets_every_folder(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, two_folders(), Arc::default(), r"C:\a");
     wait_until(cx, &view, "load a", loaded(r"C:\a"));
     cx.simulate_keystrokes("ctrl-shift-2");
-    view.update(cx, |v, cx| v.set_sort(by_size_descending(), cx));
-    assert!(view.update(cx, |v, _| v.folder_view_applied()));
+    view.update(cx, |v, cx| {
+        v.set_sort(by_size_descending(), cx);
+        v.pick_grouping(true, cx);
+    });
+    assert!(view.update(cx, |v, _| v.folder_view_applied() && v.group_rows()));
 
     cx.update(|_, cx| FolderViewStore::global(cx).update(cx, FolderViewStore::clear));
     cx.run_until_parked();
     assert_eq!(remembered_count(cx), 0);
     assert_eq!(view_mode(&view, cx), ViewMode::Details);
     assert_eq!(sort_of(&view, cx), (SortColumn::Name, true));
+    assert!(!view.update(cx, |v, _| v.group_rows()));
 
     go(&view, cx, r"C:\b");
     go(&view, cx, r"C:\a");
@@ -270,6 +309,7 @@ fn oldest_folder_is_forgotten_past_the_cap(cx: &mut TestAppContext) {
         column: SortColumn::Name,
         ascending: true,
         then: [None; 2],
+        group_rows: None,
     };
     cx.update(|_, cx| {
         FolderViewStore::global(cx).update(cx, |s, cx| {
@@ -302,6 +342,7 @@ fn folders_match_regardless_of_case_and_trailing_separators(cx: &mut TestAppCont
         column: SortColumn::Type,
         ascending: true,
         then: [None; 2],
+        group_rows: None,
     };
     cx.update(|_, cx| {
         FolderViewStore::global(cx)
@@ -326,11 +367,14 @@ fn columns_view_keeps_columns_while_browsing(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, fs, Arc::default(), r"C:\m\one");
     wait_until(cx, &view, "load", loaded(r"C:\m\one"));
     cx.dispatch_action(crate::explorer::ViewColumns);
+    view.update(cx, |v, cx| v.set_sort(SortSpec::by(SortColumn::Size, true, false), cx));
     cx.simulate_keystrokes("down right");
     wait_until(cx, &view, "into inner", loaded(r"C:\m\one\inner"));
     assert_eq!(view_mode(&view, cx), ViewMode::Columns);
+    assert_eq!(sort_of(&view, cx), (SortColumn::Name, true));
     cx.simulate_keystrokes("left");
     wait_until(cx, &view, "back up", loaded(r"C:\m\one"));
+    assert_eq!(sort_of(&view, cx), (SortColumn::Size, true));
     // Sideways, as clicking a folder in the parent column does
     go(&view, cx, r"C:\m\two");
     assert_eq!(view_mode(&view, cx), ViewMode::Columns);
@@ -366,7 +410,10 @@ fn picks_while_opening_and_failed_opens(cx: &mut TestAppContext) {
     fs.hang(r"C:\b");
     let (view, cx) = setup(cx, Arc::clone(&fs), Arc::default(), r"C:\a");
     wait_until(cx, &view, "load a", loaded(r"C:\a"));
-    view.update(cx, |v, cx| v.set_sort(by_size_descending(), cx));
+    view.update(cx, |v, cx| {
+        v.set_sort(by_size_descending(), cx);
+        v.pick_grouping(true, cx);
+    });
 
     view.update(cx, |v, cx| {
         v.navigate(PathBuf::from(r"C:\b"), NavKind::New, cx);
@@ -377,9 +424,12 @@ fn picks_while_opening_and_failed_opens(cx: &mut TestAppContext) {
         (SortColumn::Name, true),
         "B's defaults show at once"
     );
+    assert!(!view.update(cx, |v, _| v.group_rows()));
+    view.update(cx, |v, cx| v.pick_grouping(false, cx));
     cx.simulate_keystrokes("ctrl-shift-2");
     fs.release_all();
     wait_until(cx, &view, "b opened", loaded(r"C:\b"));
+    assert_eq!(remembered(cx, r"C:\b").unwrap().group_rows, Some(false));
     assert_eq!(
         remembered(cx, r"C:\b").map(|v| v.view),
         Some(ViewMode::Icons)
@@ -399,6 +449,7 @@ fn picks_while_opening_and_failed_opens(cx: &mut TestAppContext) {
     wait_until(cx, &view, "a again", loaded(r"C:\a"));
     assert_eq!(view_mode(&view, cx), ViewMode::Details);
     assert_eq!(sort_of(&view, cx), (SortColumn::Size, false));
+    assert!(view.update(cx, |v, _| v.group_rows()));
 }
 
 /// Saved to `folder_views.json` in the background and read back at the next start.
@@ -415,6 +466,10 @@ fn remembered_views_survive_a_restart(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, two_folders(), Arc::default(), r"C:\a");
     wait_until(cx, &view, "load a", loaded(r"C:\a"));
     cx.simulate_keystrokes("ctrl-shift-2");
+    view.update(cx, |v, cx| {
+        v.set_sort(by_size_descending(), cx);
+        v.pick_grouping(true, cx);
+    });
     // Past the save delay; the writer thread then writes the file
     cx.executor().advance_clock(Duration::from_secs(1));
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -447,6 +502,8 @@ fn remembered_views_survive_a_restart(cx: &mut TestAppContext) {
     });
     wait_until(cx, &again, "load a after restart", loaded(r"C:\a"));
     assert_eq!(view_mode(&again, cx), ViewMode::Icons);
+    assert_eq!(sort_of(&again, cx), (SortColumn::Size, false));
+    assert!(again.update(cx, |v, _| v.grid_groups().is_some()));
 }
 
 fn downloads_shell() -> Arc<FakeShell> {

@@ -1,4 +1,4 @@
-//! Per-folder view memory, like Windows File Explorer: the view mode, icon size and sort the user
+//! Per-folder view memory, like Windows File Explorer: the view mode, icon size, sort and grouping
 //! picked in a folder come back whenever that folder is opened again, in any tab and after a restart.
 //!
 //! Stored in its own file, `%APPDATA%\Arke\folder_views.json`, next to `settings.json` rather than
@@ -46,6 +46,8 @@ pub(crate) struct FolderView {
     pub(crate) ascending: bool,
     /// Further sort keys (Shift+click in the header).
     pub(crate) then: [Option<SortKey>; MAX_SORT_KEYS - 1],
+    /// An explicit choice, including no grouping; `None` follows the global default.
+    pub(crate) group_rows: Option<bool>,
 }
 
 /// The key a folder is remembered under. Windows paths are case-insensitive and the same folder
@@ -113,6 +115,8 @@ struct StoredFolder {
     /// Secondary and tertiary sort keys; left out when there are none. Older Arke ignores it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     then_by: Vec<StoredKey>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group_rows: Option<bool>,
 }
 
 /// A further sort key as stored.
@@ -285,6 +289,7 @@ impl FolderViews {
                         .flatten()
                         .map(|k| StoredKey::from_key(*k))
                         .collect(),
+                    group_rows: s.view.group_rows,
                 })
                 .collect(),
         }
@@ -303,6 +308,7 @@ impl FolderViews {
                     column: folder.sort_by.column(),
                     ascending: !folder.descending,
                     then: then_keys(folder.sort_by.column(), &folder.then_by),
+                    group_rows: folder.group_rows,
                 },
             );
         }
@@ -545,6 +551,7 @@ mod tests {
             column,
             ascending,
             then: [None; MAX_SORT_KEYS - 1],
+            group_rows: None,
         }
     }
 
@@ -625,11 +632,16 @@ mod tests {
         let dir = tmp_dir.path().to_path_buf();
         let path = dir.join("folder_views.json");
         let mut views = FolderViews::default();
-        views.insert(Path::new(r"C:\Old"), icons());
-        views.insert(
-            Path::new(r"D:\Music"),
-            fv(ViewMode::Columns, SortColumn::Modified, false),
-        );
+        let old_view = FolderView {
+            group_rows: Some(false),
+            ..icons()
+        };
+        let music_view = FolderView {
+            group_rows: Some(true),
+            ..fv(ViewMode::Columns, SortColumn::Modified, false)
+        };
+        views.insert(Path::new(r"C:\Old"), old_view);
+        views.insert(Path::new(r"D:\Music"), music_view);
         save(&path, &views.to_file()).unwrap();
 
         let text = std::fs::read_to_string(&path).unwrap();
@@ -640,10 +652,8 @@ mod tests {
 
         let mut back = load(&path).unwrap();
         assert_eq!(back.to_file(), views.to_file());
-        assert_eq!(
-            back.get(Path::new(r"d:\music\")),
-            Some(fv(ViewMode::Columns, SortColumn::Modified, false))
-        );
+        assert_eq!(back.get(Path::new(r"d:\music\")), Some(music_view));
+        assert_eq!(back.get(Path::new(r"C:\Old")), Some(old_view));
         // Order survived: with room for one more, the oldest (C:\Old) is the one evicted
         let mut tight = FolderViews::from_folders(parse(text.as_bytes(), &path).unwrap(), 2);
         tight.insert(Path::new(r"E:\new"), icons());
