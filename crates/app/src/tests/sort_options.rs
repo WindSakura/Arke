@@ -5,6 +5,7 @@ use gpui::Modifiers;
 
 use super::*;
 use crate::explorer::ViewMode;
+use crate::explorer::groups::Grouping;
 use crate::folder_views::FolderViewStore;
 
 /// Sizes 5, 9 and 1: by name a, b, c; largest first b, a, c; smallest first c, a, b.
@@ -139,6 +140,36 @@ fn the_sort_flyout_can_turn_grouping_off(cx: &mut TestAppContext) {
         view.update(cx, |v, _| view_names(v)),
         ["b.txt", "a.txt", "c.jpg"]
     );
+}
+
+/// Choosing None when the folder has no choice of its own records that choice, so turning the
+/// default grouping on later leaves this folder ungrouped.
+#[gpui::test]
+fn choosing_none_records_it_even_when_the_default_is_off(cx: &mut TestAppContext) {
+    let (view, cx) = sized_folder(cx);
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(800.)));
+    click(cx, "sort-options");
+    assert!(!view.update(cx, |v, _| v.group_choice().on));
+    click(cx, "group-off");
+    let remembered = cx.update(|_, cx| {
+        FolderViewStore::global(cx)
+            .read(cx)
+            .peek(Path::new(r"C:\s"))
+    });
+    assert_eq!(
+        remembered.and_then(|v| v.picked.group),
+        Some(Grouping::by_setting(false)),
+        "the explicit None is remembered"
+    );
+    cx.simulate_keystrokes("escape");
+    cx.update(|_, cx| {
+        crate::settings::SettingsStore::global(cx).update(cx, |s, cx| {
+            s.update(|st| st.group_rows = true, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert!(!view.update(cx, |v, _| v.group_choice().on));
+    assert!(view.update(cx, |v, _| v.groups().is_none()));
 }
 
 /// Icons have no headers: the flyout sorts them, and Details shows the same sort afterwards.

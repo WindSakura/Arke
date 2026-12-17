@@ -16,8 +16,8 @@ use std::borrow::Cow;
 
 use arke_core::{SortColumn, SortSpec};
 use gpui::{
-    AnyElement, ClickEvent, Context, ElementId, MouseButton, MouseDownEvent, Window, anchored,
-    deferred, div, point, prelude::*, px, svg,
+    AnyElement, ClickEvent, Context, ElementId, MouseButton, MouseDownEvent, ScrollHandle, Window,
+    anchored, deferred, div, point, prelude::*, px, svg,
 };
 use rust_i18n::t;
 
@@ -122,14 +122,19 @@ pub(super) fn sort_choices(columns: &[SortColumn]) -> Vec<Choice> {
 /// it; the toolbar and tests ask whether it is open.
 pub(crate) struct SortOptions {
     open: bool,
+    /// Keeps the focused choice visible in a short window; one per column.
+    sort_scroll: ScrollHandle,
+    group_scroll: ScrollHandle,
     /// Just closed and fading out.
     closing: Option<crate::motion::Leaving<()>>,
 }
 
 impl SortOptions {
-    pub(super) const fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             open: false,
+            sort_scroll: ScrollHandle::new(),
+            group_scroll: ScrollHandle::new(),
             closing: None,
         }
     }
@@ -137,6 +142,11 @@ impl SortOptions {
     /// The flyout is open.
     pub(crate) const fn is_open(&self) -> bool {
         self.open
+    }
+
+    #[cfg(test)]
+    pub(crate) fn scroll_offsets(&self) -> (gpui::Pixels, gpui::Pixels) {
+        (self.sort_scroll.offset().y, self.group_scroll.offset().y)
     }
 }
 
@@ -166,6 +176,20 @@ impl Explorer {
             .position(|c| *c == self.sort.column)
             .unwrap_or(0);
         self.flyout_by_key(self.sort_options.open, at, "sort-options", window, cx);
+        if self.sort_options.open {
+            self.scroll_sort_options_to(at);
+        }
+    }
+
+    /// Keeps the keyboard's choice of the sort flyout in view; the choices run down the sorting
+    /// column and then the grouping one.
+    pub(super) fn scroll_sort_options_to(&self, at: usize) {
+        let sorting = self.sort_columns().len() + 5;
+        if at < sorting {
+            self.sort_options.sort_scroll.scroll_to_item(at);
+        } else {
+            self.sort_options.group_scroll.scroll_to_item(at - sorting);
+        }
     }
 
     /// Opens or closes the flyout.
@@ -174,6 +198,12 @@ impl Explorer {
             // One flyout at a time.
             self.close_view_options(cx);
             self.sort_options.open = true;
+            self.sort_options
+                .sort_scroll
+                .set_offset(point(px(0.), px(0.)));
+            self.sort_options
+                .group_scroll
+                .set_offset(point(px(0.), px(0.)));
             self.sort_options.closing = None;
             cx.notify();
         }
@@ -323,6 +353,10 @@ impl Explorer {
         root.into_any_element()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "the sorting and grouping columns share one panel layout"
+    )]
     fn sort_options_panel(
         &self,
         window: &Window,
@@ -336,8 +370,9 @@ impl Explorer {
         let columns: Vec<AnyElement> = offered
             .iter()
             .copied()
-            .map(|column| {
-                choice_row(
+            .enumerate()
+            .map(|(ix, column)| {
+                let row = choice_row(
                     ("sort-by", column as usize).into(),
                     format!("sort-by-{}", column_key(column)),
                     column_label(column),
@@ -345,8 +380,13 @@ impl Explorer {
                     cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.pick_sort_column(column, cx);
                     }),
+                );
+                choice_block(
+                    (ix == 0).then(|| {
+                        super::viewopts::section_label(t!("settings.sort_by")).into_any_element()
+                    }),
+                    row,
                 )
-                .into_any_element()
             })
             .collect();
         let directions: Vec<AnyElement> = [true, false]
@@ -357,7 +397,7 @@ impl Explorer {
                 } else {
                     ("descending", t!("settings.descending"))
                 };
-                choice_row(
+                let row = choice_row(
                     ("sort-order", usize::from(ascending)).into(),
                     format!("sort-{key}"),
                     label,
@@ -368,15 +408,16 @@ impl Explorer {
                     cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.pick_sort_direction(ascending, cx);
                     }),
-                )
-                .into_any_element()
+                );
+                choice_block(ascending.then(|| separator().into_any_element()), row)
             })
             .collect();
         let order = self.folder_order();
         let folders: Vec<AnyElement> = folder_orders()
             .into_iter()
-            .map(|(value, label)| {
-                choice_row(
+            .enumerate()
+            .map(|(ix, (value, label))| {
+                let row = choice_row(
                     ("folder-order", value as usize).into(),
                     format!("folder-order-{}", folder_order_key(value)),
                     label,
@@ -384,27 +425,40 @@ impl Explorer {
                     cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.pick_folder_order(value, cx);
                     }),
-                )
-                .into_any_element()
+                );
+                let above = (ix == 0).then(|| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(theme::s_2())
+                        .child(separator())
+                        .child(super::viewopts::section_label(t!("settings.folders")))
+                        .into_any_element()
+                });
+                choice_block(above, row)
             })
             .collect();
+        let max_panel_h = window.viewport_size().height - theme::s_8() - theme::s_8();
+        let max_column_h = max_panel_h - theme::s_8() - theme::s_8();
         let sorting = div()
+            .id("sort-options-sort-rows")
             .w(column_w())
+            .min_h_0()
+            .max_h(max_column_h)
             .flex()
             .flex_col()
             .gap(theme::s_2())
-            .child(super::viewopts::section_label(t!("settings.sort_by")))
+            .overflow_y_scroll()
+            .track_scroll(&self.sort_options.sort_scroll)
             .children(columns)
-            .child(separator())
             .children(directions)
-            .child(separator())
-            .child(super::viewopts::section_label(t!("settings.folders")))
             .children(folders);
         div()
             .id("sort-options-panel")
             .a11y(gpui::Role::Dialog, t!("view.sort"))
             .map(|d| self.flyout_keys(self.sort_options.open, d, window, cx))
             .occlude()
+            .max_h(max_panel_h)
             .p(theme::s_8())
             .flex()
             .gap(theme::s_8())
@@ -415,7 +469,7 @@ impl Explorer {
             .text_color(theme::text())
             .child(sorting)
             .child(div().w(px(1.)).flex_none().bg(theme::line()))
-            .child(self.grouping_column(&mark, cx))
+            .child(self.grouping_column(&mark, max_column_h, cx))
     }
 
     /// The flyout's grouping column (#402): not grouped, by the sort's column or another one, and
@@ -423,46 +477,54 @@ impl Explorer {
     fn grouping_column(
         &self,
         mark: &dyn Fn(Choice) -> Mark,
+        max_h: gpui::Pixels,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let grouping = self.group_choice();
+        let group_off = choice_row(
+            "group-off".into(),
+            "group-off".to_owned(),
+            t!("menu.group_none"),
+            (!grouping.on, mark(Choice::GroupOff)),
+            cx.listener(|this, _: &ClickEvent, _, cx| this.pick_group_off(cx)),
+        );
+        let group_by_sort = choice_row(
+            "group-by-sort".into(),
+            "group-by-sort".to_owned(),
+            t!("menu.group_same_as_sort"),
+            (
+                grouping.on && grouping.by.is_none(),
+                mark(Choice::GroupBy(None)),
+            ),
+            cx.listener(|this, _: &ClickEvent, _, cx| this.pick_group_by(None, cx)),
+        );
         let mut rows: Vec<AnyElement> = vec![
-            choice_row(
-                "group-off".into(),
-                "group-off".to_owned(),
-                t!("menu.group_none"),
-                (!grouping.on, mark(Choice::GroupOff)),
-                cx.listener(|this, _: &ClickEvent, _, cx| this.pick_group_off(cx)),
-            )
-            .into_any_element(),
-            choice_row(
-                "group-by-sort".into(),
-                "group-by-sort".to_owned(),
-                t!("menu.group_same_as_sort"),
-                (
-                    grouping.on && grouping.by.is_none(),
-                    mark(Choice::GroupBy(None)),
-                ),
-                cx.listener(|this, _: &ClickEvent, _, cx| this.pick_group_by(None, cx)),
-            )
-            .into_any_element(),
-            separator().into_any_element(),
+            choice_block(
+                Some(super::viewopts::section_label(t!("menu.group_by")).into_any_element()),
+                group_off,
+            ),
+            choice_block(None, group_by_sort),
         ];
-        rows.extend(self.sort_columns().into_iter().map(|column| {
-            choice_row(
-                ("group-by", column as usize).into(),
-                format!("group-by-{}", column_key(column)),
-                column_label(column),
-                (
-                    grouping.on && grouping.by == Some(column),
-                    mark(Choice::GroupBy(Some(column))),
-                ),
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.pick_group_by(Some(column), cx);
+        rows.extend(
+            self.sort_columns()
+                .into_iter()
+                .enumerate()
+                .map(|(ix, column)| {
+                    let row = choice_row(
+                        ("group-by", column as usize).into(),
+                        format!("group-by-{}", column_key(column)),
+                        column_label(column),
+                        (
+                            grouping.on && grouping.by == Some(column),
+                            mark(Choice::GroupBy(Some(column))),
+                        ),
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.pick_group_by(Some(column), cx);
+                        }),
+                    );
+                    choice_block((ix == 0).then(|| separator().into_any_element()), row)
                 }),
-            )
-            .into_any_element()
-        }));
+        );
         // On or off, not one of a group of choices.
         let own = flyout_row(
             (
@@ -474,21 +536,38 @@ impl Explorer {
             (grouping.folders_own, mark(Choice::FoldersOwnGroup)),
             cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_folders_own_group(cx)),
         );
+        rows.push(choice_block(Some(separator().into_any_element()), own));
         div()
+            .id("sort-options-group-rows")
             .w(column_w())
+            .min_h_0()
+            .max_h(max_h)
             .flex()
             .flex_col()
             .gap(theme::s_2())
-            .child(super::viewopts::section_label(t!("menu.group_by")))
+            .overflow_y_scroll()
+            .track_scroll(&self.sort_options.group_scroll)
             .children(rows)
-            .child(separator())
-            .child(own)
     }
 }
 
 /// A hairline between the flyout's sections.
 fn separator() -> gpui::Div {
     div().my(theme::s_4()).h(px(1.)).bg(theme::line())
+}
+
+/// One choice in a scrolling column, with a heading or hairline above it as part of the same
+/// child: the column's direct children are then one per keyboard choice, so scrolling to the
+/// focused choice follows it.
+fn choice_block(above: Option<AnyElement>, row: impl IntoElement) -> AnyElement {
+    div()
+        .flex_none()
+        .flex()
+        .flex_col()
+        .gap(theme::s_2())
+        .children(above)
+        .child(row)
+        .into_any_element()
 }
 
 /// One choice in the flyout: a check when it is the current one, then its name; `(claim, ring)`:

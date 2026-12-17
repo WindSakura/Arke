@@ -228,12 +228,16 @@ impl Explorer {
         }
         let keep_columns = self.columns_move(target);
         let resolved = FolderViewStore::global(cx).update(cx, |s, _| s.resolve(target));
-        // A column move keeps the layout, and an uncustomized destination uses its defaults.
-        let resolved = resolved.filter(|view| !keep_columns || view.own);
-        let (sort, view, icons) = self.take_resolved(target, resolved);
+        // A column move keeps the layout, and an uncustomized destination uses its default
+        // layout and sort; grouping still comes from the folder above (#905).
+        let layout = resolved.filter(|view| !keep_columns || view.own);
+        let (sort, view, icons) = self.take_resolved(target, layout);
         // The incoming listing uses the destination's order without re-sorting the old one.
         self.sort = sort;
         if keep_columns {
+            if let Some(above) = resolved.filter(|view| !view.own) {
+                self.folder_view.picked.group = above.picked.group;
+            }
             self.folder_view.media_check = false;
             return;
         }
@@ -474,7 +478,6 @@ impl Explorer {
             self.folder_view.downloads &= enabled;
             self.folder_view.media &= enabled;
             if !enabled {
-                self.folder_view.picked.group = None;
                 // The columns were the folder's; off, there are only the app-wide ones
                 self.folder_view.picked.columns = None;
                 self.folder_view.own = Picked {

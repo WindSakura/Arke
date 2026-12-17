@@ -379,7 +379,9 @@ fn columns_view_keeps_columns_while_browsing(cx: &mut TestAppContext) {
     let (view, cx) = setup(cx, fs, Arc::default(), r"C:\m\one");
     wait_until(cx, &view, "load", loaded(r"C:\m\one"));
     cx.dispatch_action(crate::explorer::ViewColumns);
-    view.update(cx, |v, cx| v.set_sort(SortSpec::by(SortColumn::Size, true, false), cx));
+    view.update(cx, |v, cx| {
+        v.set_sort(SortSpec::by(SortColumn::Size, true, false), cx);
+    });
     cx.simulate_keystrokes("down right");
     wait_until(cx, &view, "into inner", loaded(r"C:\m\one\inner"));
     assert_eq!(view_mode(&view, cx), ViewMode::Columns);
@@ -396,6 +398,215 @@ fn columns_view_keeps_columns_while_browsing(cx: &mut TestAppContext) {
 
     go(&view, cx, r"C:\elsewhere");
     assert_eq!(view_mode(&view, cx), ViewMode::Details);
+}
+
+/// A folder inherits the grouping of the folder above it; picking another grouping in the
+/// child changes only the child.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn child_grouping_overrides_only_the_child(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\p", vec![dir("c"), file("a.txt", 1)]);
+    fs.insert_many(r"C:\p\c", 1);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\p");
+    wait_until(cx, &view, "load p", loaded(r"C:\p"));
+    let parent = Grouping {
+        on: true,
+        by: Some(SortColumn::Type),
+        folders_own: true,
+    };
+    view.update(cx, |v, cx| v.pick_grouping(parent, cx));
+    assert_eq!(
+        remembered(cx, r"C:\p").and_then(|v| v.picked.group),
+        Some(parent)
+    );
+
+    go(&view, cx, r"C:\p\c");
+    assert_eq!(view.update(cx, |v, _| v.group_choice()), parent);
+    right_click(&view, cx, None);
+    run_command(&view, cx, MenuCommand::GroupOff);
+    let off = Grouping {
+        on: false,
+        ..parent
+    };
+    assert_eq!(view.update(cx, |v, _| v.group_choice()), off);
+    assert_eq!(
+        remembered(cx, r"C:\p\c").and_then(|v| v.picked.group),
+        Some(off),
+        "the child's own None is recorded"
+    );
+    assert_eq!(
+        remembered(cx, r"C:\p").and_then(|v| v.picked.group),
+        Some(parent),
+        "the parent keeps its grouping"
+    );
+    assert!(!cx.update(|_, cx| { SettingsStore::global(cx).read(cx).settings.group_rows }));
+
+    right_click(&view, cx, None);
+    run_command(&view, cx, MenuCommand::FoldersOwnGroup);
+    let toggled = Grouping {
+        folders_own: false,
+        ..off
+    };
+    assert_eq!(view.update(cx, |v, _| v.group_choice()), toggled);
+    assert_eq!(
+        remembered(cx, r"C:\p\c").and_then(|v| v.picked.group),
+        Some(toggled)
+    );
+    assert_eq!(
+        remembered(cx, r"C:\p").and_then(|v| v.picked.group),
+        Some(parent)
+    );
+    cx.simulate_keystrokes("alt-left");
+    wait_until(cx, &view, "back p", loaded(r"C:\p"));
+    assert_eq!(view.update(cx, |v, _| v.group_choice()), parent);
+}
+
+/// Browsing in Columns keeps the layout and uses the destination's default sort, while grouping
+/// still comes from the folder above.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn columns_browsing_keeps_inherited_grouping(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\m", vec![dir("one")]);
+    fs.insert_dir(r"C:\m\one", vec![dir("inner")]);
+    fs.insert_many(r"C:\m\one\inner", 1);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\m\one");
+    wait_until(cx, &view, "load", loaded(r"C:\m\one"));
+    cx.dispatch_action(crate::explorer::ViewColumns);
+    cx.run_until_parked();
+    let grouping = Grouping {
+        on: true,
+        by: Some(SortColumn::Type),
+        folders_own: false,
+    };
+    view.update(cx, |v, cx| {
+        v.set_sort(SortSpec::by(SortColumn::Size, true, false), cx);
+        v.pick_grouping(grouping, cx);
+    });
+    cx.simulate_keystrokes("down right");
+    wait_until(cx, &view, "into inner", loaded(r"C:\m\one\inner"));
+    assert_eq!(view_mode(&view, cx), ViewMode::Columns);
+    assert_eq!(
+        sort_of(&view, cx),
+        (SortColumn::Name, true),
+        "the destination's default sort"
+    );
+    assert_eq!(
+        view.update(cx, |v, _| v.group_choice()),
+        grouping,
+        "grouping inherited from above"
+    );
+    assert_eq!(remembered(cx, r"C:\m\one\inner"), None);
+    cx.simulate_keystrokes("left");
+    wait_until(cx, &view, "back", loaded(r"C:\m\one"));
+    assert_eq!(sort_of(&view, cx), (SortColumn::Size, true));
+    assert_eq!(view.update(cx, |v, _| v.group_choice()), grouping);
+}
+
+/// Turning the memory off keeps the tab's grouping while nothing is recorded; turning it back on
+/// lets remembered folders and inheritance apply again.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn turning_folder_views_off_and_on_keeps_grouping(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\p", vec![dir("c")]);
+    fs.insert_many(r"C:\p\c", 1);
+    fs.insert_dir(r"C:\q", vec![file("x.txt", 1)]);
+    let (view, cx) = setup(cx, fs, Arc::default(), r"C:\p");
+    wait_until(cx, &view, "load p", loaded(r"C:\p"));
+    let by_type = Grouping {
+        on: true,
+        by: Some(SortColumn::Type),
+        folders_own: false,
+    };
+    view.update(cx, |v, cx| v.pick_grouping(by_type, cx));
+
+    change_settings(cx, |s| s.remember_folder_views = false);
+    assert_eq!(
+        view.update(cx, |v, _| v.group_choice()),
+        by_type,
+        "the tab keeps its grouping"
+    );
+    go(&view, cx, r"C:\p\c");
+    go(&view, cx, r"C:\q");
+    assert_eq!(view.update(cx, |v, _| v.group_choice()), by_type);
+    view.update(cx, |v, cx| v.pick_grouping(Grouping::by_setting(false), cx));
+    assert!(!view.update(cx, |v, _| v.group_choice().on));
+    assert_eq!(remembered(cx, r"C:\q"), None, "nothing is recorded");
+    assert!(!cx.update(|_, cx| { SettingsStore::global(cx).read(cx).settings.group_rows }));
+
+    change_settings(cx, |s| s.remember_folder_views = true);
+    go(&view, cx, r"C:\p");
+    assert_eq!(view.update(cx, |v, _| v.group_choice()), by_type);
+    go(&view, cx, r"C:\p\c");
+    assert_eq!(
+        view.update(cx, |v, _| v.group_choice()),
+        by_type,
+        "inherited again"
+    );
+    assert_eq!(remembered(cx, r"C:\p\c"), None);
+}
+
+/// Grouping picked in one view holds across view switches; adjusting it in List, Columns or
+/// Photos takes effect when Details or Icons is shown again.
+#[gpui::test]
+fn grouping_survives_view_switches(cx: &mut TestAppContext) {
+    let (view, cx) = setup(cx, two_folders(), Arc::default(), r"C:\a");
+    wait_until(cx, &view, "load a", loaded(r"C:\a"));
+    let by_size = Grouping {
+        on: true,
+        by: Some(SortColumn::Size),
+        folders_own: true,
+    };
+    view.update(cx, |v, cx| v.pick_grouping(by_size, cx));
+    assert!(view.update(cx, |v, _| v.groups().is_some()));
+
+    cx.dispatch_action(crate::explorer::ViewIcons);
+    cx.run_until_parked();
+    assert_eq!(view_mode(&view, cx), ViewMode::Icons);
+    assert_eq!(view.update(cx, |v, _| v.group_choice()), by_size);
+    assert!(view.update(cx, |v, _| v.grid_groups().is_some()));
+    cx.dispatch_action(crate::explorer::ViewDetails);
+    cx.run_until_parked();
+    assert!(view.update(cx, |v, _| v.groups().is_some()));
+
+    cx.dispatch_action(crate::explorer::ViewList);
+    cx.run_until_parked();
+    let by_sort = Grouping::by_setting(true);
+    view.update(cx, |v, cx| v.pick_grouping(by_sort, cx));
+    assert!(view.update(cx, |v, _| v.groups().is_none()));
+    cx.dispatch_action(crate::explorer::ViewDetails);
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |v, _| v.group_choice()), by_sort);
+    assert!(view.update(cx, |v, _| v.groups().is_some()));
+
+    cx.dispatch_action(crate::explorer::ViewColumns);
+    cx.run_until_parked();
+    let off = Grouping::by_setting(false);
+    view.update(cx, |v, cx| v.pick_grouping(off, cx));
+    assert!(view.update(cx, |v, _| v.groups().is_none()));
+    cx.dispatch_action(crate::explorer::ViewDetails);
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |v, _| v.group_choice()), off);
+    assert!(view.update(cx, |v, _| v.groups().is_none()));
+
+    cx.dispatch_action(crate::explorer::ViewPhotos);
+    cx.run_until_parked();
+    let by_type = Grouping {
+        on: true,
+        by: Some(SortColumn::Type),
+        folders_own: false,
+    };
+    view.update(cx, |v, cx| v.pick_grouping(by_type, cx));
+    cx.dispatch_action(crate::explorer::ViewDetails);
+    cx.run_until_parked();
+    assert_eq!(view.update(cx, |v, _| v.group_choice()), by_type);
+    assert!(view.update(cx, |v, _| v.groups().is_some()));
+    assert_eq!(
+        remembered(cx, r"C:\a").and_then(|v| v.picked.group),
+        Some(by_type)
+    );
 }
 
 /// Search results aren't a folder: changing the view there records nothing.

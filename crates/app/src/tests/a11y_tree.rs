@@ -1778,6 +1778,26 @@ fn the_sort_flyout_works_from_the_keyboard(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("end");
     // The grouping column's last row (#995).
     assert_eq!(choice(cx).1, t!("menu.folders_own_group"), "End: the last");
+    // Up into the grouping column: "Same as sort" then "None" (#402, #478).
+    let same_as_sort = t!("menu.group_same_as_sort").into_owned();
+    for _ in 0..20 {
+        if choice(cx).1 == same_as_sort {
+            break;
+        }
+        cx.simulate_keystrokes("up");
+    }
+    assert_eq!(choice(cx).1, same_as_sort);
+    assert_eq!(choice(cx).2, "False");
+    press(cx, "enter");
+    assert!(view.update(cx, |v, _| v.group_choice().on));
+    assert!(!settings_now(cx).group_rows, "the default is untouched");
+    assert_eq!(choice(cx).2, "True", "grouped by the sort's column");
+    cx.simulate_keystrokes("up");
+    assert_eq!(choice(cx).1, t!("menu.group_none"));
+    press(cx, "enter");
+    assert!(!view.update(cx, |v, _| v.group_choice().on));
+    assert!(!settings_now(cx).group_rows, "the default is untouched");
+    assert_eq!(choice(cx).2, "True", "None is checked");
     cx.simulate_keystrokes("escape");
     assert!(
         !view.update(cx, |v, _| v.sort_options.is_open()),
@@ -1789,6 +1809,63 @@ fn the_sort_flyout_works_from_the_keyboard(cx: &mut TestAppContext) {
         "the focus is back on Sort"
     );
     assert_eq!(role(gpui_focused(&tree(cx))), "Toolbar", "in the pane row");
+}
+
+/// In a short window the sort flyout is capped to the viewport and each column scrolls to keep
+/// the keyboard's choice in view.
+#[gpui::test]
+fn the_sort_flyout_scrolls_to_the_keyboard_choice_in_a_short_window(cx: &mut TestAppContext) {
+    let (ws, cx) = window(cx);
+    let height = gpui::px(360.);
+    cx.simulate_resize(gpui::size(gpui::px(1200.), height));
+    let sort = t!("view.sort").into_owned();
+    row_to(cx, &sort);
+    press(cx, "enter");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    assert!(view.update(cx, |v, _| v.sort_options.is_open()));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(
+        view.update(cx, |v, _| v.sort_options.scroll_offsets()),
+        (gpui::px(0.), gpui::px(0.)),
+        "starts at the top"
+    );
+    let before = cx
+        .debug_bounds("folders-own-group")
+        .expect("the last choice is laid out");
+    assert!(
+        before.bottom() > height,
+        "the last choice is below the short window: {before:?}"
+    );
+    for _ in 0..12 {
+        cx.simulate_keystrokes("down");
+    }
+    assert_eq!(choice(cx).1, t!("settings.folders_mixed"));
+    assert!(
+        view.update(cx, |v, _| v.sort_options.scroll_offsets().0) < gpui::px(0.),
+        "the sorting column scrolls with the keyboard"
+    );
+    cx.simulate_keystrokes("end");
+    assert_eq!(choice(cx).1, t!("menu.folders_own_group"));
+    assert!(
+        view.update(cx, |v, _| v.sort_options.scroll_offsets().1) < gpui::px(0.),
+        "the grouping column scrolls with the keyboard"
+    );
+    let last = cx
+        .debug_bounds("folders-own-group")
+        .expect("the last choice is drawn");
+    assert!(
+        last.top() >= gpui::px(0.) && last.bottom() <= height,
+        "the last choice is scrolled into the window: {last:?}"
+    );
+    cx.simulate_keystrokes("home");
+    assert_eq!(choice(cx).1, t!("col.name"));
+    assert_eq!(
+        view.update(cx, |v, _| v.sort_options.scroll_offsets().0),
+        gpui::px(0.),
+        "back at the top"
+    );
+    cx.simulate_keystrokes("escape");
 }
 
 /// Tab at the last choice of the View options flyout goes round to the first, and Shift+Tab at

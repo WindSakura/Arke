@@ -609,6 +609,9 @@ impl Explorer {
             _ => return,
         };
         self.flyout.at = to;
+        if self.sort_options.is_open() {
+            self.scroll_sort_options_to(to);
+        }
         cx.stop_propagation();
         cx.notify();
     }
