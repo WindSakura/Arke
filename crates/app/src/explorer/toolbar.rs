@@ -395,8 +395,14 @@ pub(super) enum Choice {
     SortBy(arke_core::SortColumn),
     /// Sort: ascending (`true`) or descending.
     SortOrder(bool),
-    /// Sort: group by the sort column (`true`) or leave items ungrouped.
-    GroupBySort(bool),
+    /// Sort: where folders go (#309).
+    FolderOrder(crate::settings::FolderOrder),
+    /// Sort: not grouped.
+    GroupOff,
+    /// Sort: grouped by a column, or by the sort's (`None`, #402).
+    GroupBy(Option<arke_core::SortColumn>),
+    /// Sort: folders as a group of their own (#995).
+    FoldersOwnGroup,
     /// View options: a layout.
     Layout(ViewMode),
     /// View options: the icon size slider.
@@ -407,10 +413,11 @@ pub(super) enum Choice {
     Switch(ViewSwitch),
 }
 
-/// The view options flyout's switches.
+/// The view options flyout's switches: the same settings as in Settings, but grouping, which is
+/// the folder's own (#478).
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ViewSwitch {
-    /// Group rows (not in Columns).
+    /// Group items, for the folder shown (not in Columns).
     GroupRows,
     /// The Details tree (Details only).
     DetailsTree,
@@ -421,13 +428,35 @@ pub(super) enum ViewSwitch {
 }
 
 impl ViewSwitch {
-    /// Whether it is on.
-    pub(super) fn on(self, view: &Explorer, s: &Settings) -> bool {
+    /// Whether it is on: its setting, or for grouping whether the folder shown is `grouped`.
+    pub(super) const fn on(self, s: &Settings, grouped: bool) -> bool {
         match self {
-            Self::GroupRows => view.group_rows(),
+            Self::GroupRows => grouped,
             Self::DetailsTree => s.details_tree,
             Self::ShowHidden => s.show_hidden,
             Self::ShowExtensions => s.show_extensions,
+        }
+    }
+
+    /// Turns its setting the other way. Grouping has none: the folder shown changes instead
+    /// ([`Explorer::flip_view_switch`]).
+    pub(super) const fn flip(self, s: &mut Settings) {
+        match self {
+            Self::GroupRows => {}
+            Self::DetailsTree => s.details_tree = !s.details_tree,
+            Self::ShowHidden => s.show_hidden = !s.show_hidden,
+            Self::ShowExtensions => s.show_extensions = !s.show_extensions,
+        }
+    }
+}
+
+impl Explorer {
+    /// A view options switch was flipped: its setting, for every tab, or the grouping of the
+    /// folder shown (#478).
+    pub(super) fn flip_view_switch(&mut self, switch: ViewSwitch, cx: &mut Context<Self>) {
+        match switch {
+            ViewSwitch::GroupRows => self.toggle_grouping(cx),
+            _ => change(cx, |s| switch.flip(s)),
         }
     }
 }
@@ -439,7 +468,7 @@ impl Explorer {
     /// The open flyout's choices, in order; none while neither is open.
     pub(super) fn flyout_choices(&self) -> Vec<Choice> {
         if self.sort_options.is_open() {
-            self.sort_choices()
+            super::sortopts::sort_choices()
         } else if self.view_options.is_open() {
             self.view_choices()
         } else {
@@ -574,9 +603,6 @@ impl Explorer {
             _ => return,
         };
         self.flyout.at = to;
-        if self.sort_options.is_open() {
-            self.sort_options.scroll_to_choice(to);
-        }
         cx.stop_propagation();
         cx.notify();
     }
@@ -599,7 +625,10 @@ impl Explorer {
         match choice {
             Choice::SortBy(column) => self.pick_sort_column(column, cx),
             Choice::SortOrder(ascending) => self.pick_sort_direction(ascending, cx),
-            Choice::GroupBySort(grouped) => self.pick_grouping(grouped, cx),
+            Choice::FolderOrder(order) => self.pick_folder_order(order, cx),
+            Choice::GroupOff => self.pick_group_off(cx),
+            Choice::GroupBy(by) => self.pick_group_by(by, cx),
+            Choice::FoldersOwnGroup => self.toggle_folders_own_group(cx),
             Choice::Layout(ViewMode::Details) => {
                 self.view_details(&super::ViewDetails, window, cx);
             }
@@ -610,24 +639,11 @@ impl Explorer {
             Choice::Layout(ViewMode::Photos) => {
                 self.view_photos(&super::ViewPhotos, window, cx);
             }
+            Choice::Layout(ViewMode::List) => self.view_list(&super::ViewList, window, cx),
             // The arrows move it.
             Choice::IconSize => {}
             Choice::Density(density) => change(cx, |s| s.density = density),
-            Choice::Switch(switch) => {
-                let settings = crate::settings::SettingsStore::global(cx);
-                let on = switch.on(self, &settings.read(cx).settings);
-                self.set_view_switch(switch, !on, cx);
-            }
-        }
-    }
-
-    /// Grouping belongs to the folder; the other switches are app settings.
-    pub(super) fn set_view_switch(&mut self, switch: ViewSwitch, on: bool, cx: &mut Context<Self>) {
-        match switch {
-            ViewSwitch::GroupRows => self.pick_grouping(on, cx),
-            ViewSwitch::DetailsTree => change(cx, |s| s.details_tree = on),
-            ViewSwitch::ShowHidden => change(cx, |s| s.show_hidden = on),
-            ViewSwitch::ShowExtensions => change(cx, |s| s.show_extensions = on),
+            Choice::Switch(switch) => self.flip_view_switch(switch, cx),
         }
     }
 }

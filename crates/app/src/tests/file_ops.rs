@@ -142,6 +142,47 @@ fn copy_cut_paste_through_clipboard(cx: &mut TestAppContext) {
     );
 }
 
+/// A folder's menu has Paste while the clipboard has files, and it pastes into that folder, not
+/// the one shown (#1087); without files on the clipboard it has no Paste.
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn a_folders_menu_pastes_into_that_folder(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\a", vec![dir("sub"), file("a.txt", 1)]);
+    fs.insert_dir(r"C:\a\sub", vec![]);
+    let shell = Arc::new(FakeShell::default());
+    let (view, cx) = setup(cx, fs, Arc::clone(&shell), r"C:\a");
+    wait_until(cx, &view, "load", loaded(r"C:\a"));
+    let paste = t!("menu.paste").into_owned();
+
+    right_click(&view, cx, Some(0));
+    assert!(
+        !menu_labels(&view, cx).unwrap().contains(&paste),
+        "nothing to paste yet"
+    );
+    cx.simulate_keystrokes("escape");
+
+    // The file on the clipboard.
+    cx.simulate_keystrokes("down down ctrl-c");
+    wait_shell("put on clipboard", || shell.clipboard().is_some());
+    right_click(&view, cx, Some(0));
+    assert!(
+        menu_labels(&view, cx).unwrap().contains(&paste),
+        "the folder offers Paste"
+    );
+    run_command(&view, cx, MenuCommand::Paste);
+    wait_until(cx, &view, "paste done", |v| {
+        v.running.count() == 0 && !shell.ops().is_empty()
+    });
+    assert_eq!(
+        shell.ops(),
+        [FileOp::Copy {
+            sources: vec![PathBuf::from(r"C:\a\a.txt")],
+            dest: PathBuf::from(r"C:\a\sub"),
+        }]
+    );
+}
+
 /// After Copy the copied rows flash once, quietly (no toast); after Cut the cut items stay faded
 /// in every view, the column view's parent column too, once a folder beside them is opened.
 #[gpui::test]
@@ -658,8 +699,7 @@ fn asks_before_recycling_and_before_changing_extensions(cx: &mut TestAppContext)
     });
 }
 
-/// Sidebar disk capacity is refreshed after file operations, network drives included (asked
-/// apart from the local ones).
+/// Sidebar disk capacity is refreshed after file operations. Network drives are skipped.
 #[gpui::test]
 fn disk_space_updates_after_file_operations(cx: &mut TestAppContext) {
     let fs = FakeFs::new();
@@ -707,7 +747,8 @@ fn disk_space_updates_after_file_operations(cx: &mut TestAppContext) {
                 space: Some((60, 100)),
             })
     });
-    wait_until(cx, &view, "network drive space updated", |v| {
+    // A network drive is asked on a thread of its own, which a slow server can't hold up (#1082).
+    wait_until(cx, &view, "network drive's space", |v| {
         space(v, r"X:\")
             == Some(PlaceKind::Drive {
                 remote: true,

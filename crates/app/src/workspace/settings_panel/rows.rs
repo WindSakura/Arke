@@ -789,16 +789,16 @@ pub(crate) fn switch(
     on: bool,
     toggle: impl Fn(&mut Settings) + 'static,
 ) -> AnyElement {
-    switch_with(id, on, move |_, _, cx| set(cx, &toggle), (true, false))
+    switch_with(id, on, toggle, (true, false))
 }
 
-/// A switch that Tab doesn't stop at and a click doesn't focus, for a flyout over the folder:
-/// the keys stay with the folder. `claim`: read as focused, the
+/// [`switch`] that Tab doesn't stop at and a click doesn't focus, for a flyout over the folder:
+/// the keys stay with the folder (the view options' tree switch). `claim`: read as focused, the
 /// flyout having the keyboard on it (#322).
 pub(crate) fn flyout_switch(
     id: &'static str,
     on: bool,
-    toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+    toggle: impl Fn(&mut Settings) + 'static,
     claim: bool,
 ) -> AnyElement {
     switch_with(id, on, toggle, (false, claim))
@@ -808,13 +808,13 @@ pub(crate) fn flyout_switch(
 fn switch_with(
     id: &'static str,
     on: bool,
-    toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+    toggle: impl Fn(&mut Settings) + 'static,
     (stop, claim): (bool, bool),
 ) -> AnyElement {
     crate::components::Switch::new(id, on)
         .when(stop, crate::components::Switch::key_stop)
         .claim(claim)
-        .on_toggle(toggle)
+        .on_toggle(move |_, _, cx| set(cx, &toggle))
         .into_any_element()
 }
 
