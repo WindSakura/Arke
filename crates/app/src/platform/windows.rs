@@ -847,7 +847,7 @@ fn space_query_root(root: &Path) -> Vec<u16> {
 /// then; a root that failed, or never answered, is left out.
 fn net_spaces(roots: &[PathBuf]) -> Vec<(PathBuf, (u64, u64))> {
     let (tx, rx) = std::sync::mpsc::channel();
-    let mut waiting = 0usize;
+    let mut to_spawn = Vec::new();
     {
         let mut state = NET_SPACES.lock();
         let now = std::time::Instant::now();
@@ -859,24 +859,27 @@ fn net_spaces(roots: &[PathBuf]) -> Vec<(PathBuf, (u64, u64))> {
             if fresh || state.busy.contains(root) {
                 continue;
             }
+            to_spawn.push(root.clone());
             state.busy.push(root.clone());
-            waiting += 1;
-            let (root, tx) = (root.clone(), tx.clone());
-            crate::platform::spawn_thread("net-space", move || {
-                let space = media_space(&space_query_root(&root));
-                let mut state = NET_SPACES.lock();
-                state.busy.retain(|busy| *busy != root);
-                state.known.retain(|(known, _)| *known != root);
-                state.read.retain(|(read, _)| *read != root);
-                if let Some(space) = space {
-                    state.known.push((root.clone(), space));
-                }
-                state.read.push((root, std::time::Instant::now()));
-                drop(state);
-                // Ignored: the reader stopped waiting; the space is kept for the next read.
-                let _ = tx.send(());
-            });
         }
+    }
+    let mut waiting = to_spawn.len();
+    for root in to_spawn {
+        let tx = tx.clone();
+        crate::platform::spawn_thread("net-space", move || {
+            let space = media_space(&space_query_root(&root));
+            let mut state = NET_SPACES.lock();
+            state.busy.retain(|busy| *busy != root);
+            state.known.retain(|(known, _)| *known != root);
+            state.read.retain(|(read, _)| *read != root);
+            if let Some(space) = space {
+                state.known.push((root.clone(), space));
+            }
+            state.read.push((root, std::time::Instant::now()));
+            drop(state);
+            // Ignored: the reader stopped waiting; the space is kept for the next read.
+            let _ = tx.send(());
+        });
     }
     drop(tx);
     let deadline = std::time::Instant::now() + crate::net_space::WAIT;

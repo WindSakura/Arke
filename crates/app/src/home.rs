@@ -1854,27 +1854,31 @@ impl Render for HomePage {
         }
         // Network: mapped drives and recently opened shares. A mapped drive or network location
         // whose server answered has its space, shown like a local drive's.
-        let mut net: Vec<(String, PathBuf, Option<(u64, u64)>)> = self
-            .places
-            .iter()
-            .filter(|p| !network_hidden)
-            .filter_map(|p| match p.kind {
-                PlaceKind::Drive {
-                    remote: true,
-                    space,
-                } => Some((
-                    crate::place_names::place_label(&self.names, p),
-                    p.path.clone(),
-                    space.filter(|&(_, total)| total > 0),
-                )),
-                _ => None,
-            })
-            .collect();
-        for share in self.shares.iter().filter(|_| !network_hidden) {
-            if !net.iter().any(|(_, p, _)| arke_core::path::same(p, share)) {
-                let label = crate::place_names::shown_name(&self.names, share)
-                    .unwrap_or_else(|| share.display().to_string());
-                net.push((label, share.clone(), None));
+        let mut net = if network_hidden {
+            Vec::new()
+        } else {
+            self.places
+                .iter()
+                .filter_map(|p| match p.kind {
+                    PlaceKind::Drive {
+                        remote: true,
+                        space,
+                    } => Some((
+                        crate::place_names::place_label(&self.names, p),
+                        p.path.clone(),
+                        space.filter(|&(_, total)| total > 0),
+                    )),
+                    _ => None,
+                })
+                .collect()
+        };
+        if !network_hidden {
+            for share in &self.shares {
+                if !net.iter().any(|(_, p, _)| arke_core::path::same(p, share)) {
+                    let label = crate::place_names::shown_name(&self.names, share)
+                        .unwrap_or_else(|| share.display().to_string());
+                    net.push((label, share.clone(), None));
+                }
             }
         }
         let net: Vec<AnyElement> = net
