@@ -22,6 +22,10 @@ static SLOW: parking_lot::Mutex<Vec<PathBuf>> = parking_lot::Mutex::new(Vec::new
 /// What reads one drive's free and total bytes (`Shell::disk_spaces` for one root).
 pub(crate) type ReadSpace = Arc<dyn Fn(&Path) -> Option<(u64, u64)> + Send + Sync>;
 
+/// Callback receiving batches of `(root, (free, total))` bytes; returns `false` once the caller
+/// has gone away.
+pub(crate) type ReportSpaces = Arc<dyn Fn(Vec<(PathBuf, (u64, u64))>) -> bool + Send + Sync>;
+
 /// Free and total bytes of each of `roots` that answers within `wait`, read by `read` on a
 /// thread per drive. Runs on a background thread: it waits up to `wait`.
 pub(crate) fn read_all(

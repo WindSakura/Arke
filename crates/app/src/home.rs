@@ -777,16 +777,26 @@ impl HomePage {
     /// Drives or network locations changed (plugged, connected): swap in the new list.
     /// The workspace passes them on every frame Home is shown: the places are shared, and the
     /// shares copied only when they changed.
-    pub(crate) fn set_locations(&mut self, places: Arc<[Place]>, shares: &[PathBuf]) {
-        self.places = places;
+    pub(crate) fn set_locations(&mut self, places: Arc<[Place]>, shares: &[PathBuf]) -> bool {
+        let mut changed = false;
+        if !Arc::ptr_eq(&self.places, &places) {
+            self.places = places;
+            changed = true;
+        }
         if self.shares != shares {
             self.shares = shares.to_vec();
+            changed = true;
         }
+        changed
     }
 
     /// The sidebar's favorites changed (reordered, renamed, added, removed).
-    pub(crate) fn set_favorites(&mut self, favorites: Vec<Favorite>) {
-        self.favorites = favorites;
+    pub(crate) fn set_favorites(&mut self, favorites: Vec<Favorite>) -> bool {
+        if self.favorites != favorites {
+            self.favorites = favorites;
+            return true;
+        }
+        false
     }
 
     /// The custom icons the favorites have, by folder: asked of the media cache by the workspace
@@ -824,11 +834,17 @@ impl HomePage {
         &mut self,
         names: &crate::place_names::Names,
         rename: Option<(PathBuf, Entity<TextInput>)>,
-    ) {
+    ) -> bool {
+        let mut changed = false;
         if self.names != *names {
             self.names.clone_from(names);
+            changed = true;
         }
-        self.rename = rename;
+        if self.rename != rename {
+            self.rename = rename;
+            changed = true;
+        }
+        changed
     }
 
     /// The places with their custom names, for labels.

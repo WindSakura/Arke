@@ -1317,6 +1317,13 @@ impl Shell for RemoteShell {
     fn network_spaces(self: Arc<Self>, roots: &[PathBuf]) -> Vec<(PathBuf, (u64, u64))> {
         Arc::clone(&self.inner).network_spaces(roots)
     }
+    fn watch_network_spaces(
+        self: Arc<Self>,
+        roots: &[PathBuf],
+        report: crate::net_space::ReportSpaces,
+    ) {
+        Arc::clone(&self.inner).watch_network_spaces(roots, report);
+    }
     fn open(&self, path: &Path, sort: Option<arke_core::SortSpec>) -> Result<(), ShellError> {
         match remote(path) {
             // A downloaded copy has no folder to step through.

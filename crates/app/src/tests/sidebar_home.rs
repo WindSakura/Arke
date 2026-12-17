@@ -346,3 +346,76 @@ fn a_folder_opened_from_home_selects_nothing(cx: &mut TestAppContext) {
     let selected = view.update(cx, |v, _| selected_names(v));
     assert!(selected.is_empty(), "{selected:?} is selected");
 }
+
+#[gpui::test]
+#[cfg_attr(not(windows), ignore = "written with Windows paths")]
+fn network_drive_space_updates_sidebar_and_open_home(cx: &mut TestAppContext) {
+    let fs = FakeFs::new();
+    fs.insert_dir(r"C:\d", vec![file("a.txt", 1)]);
+    let shell = Arc::new(FakeShell::default());
+    apply_to_fake_fs(&fs, &shell);
+    shell.extra_places.lock().push(Place {
+        label: "NAS (V:)".into(),
+        path: PathBuf::from(r"V:\"),
+        kind: PlaceKind::Drive {
+            remote: true,
+            space: None,
+        },
+    });
+    let (ws, cx) = setup_workspace_with(cx, fs, Arc::clone(&shell), r"C:\d");
+    let view = ws.update(cx, |ws, _| ws.active_view().clone());
+    wait_until(cx, &view, "places", |v| {
+        loaded(r"C:\d")(v) && v.places.iter().any(|p| p.path == Path::new(r"V:\"))
+    });
+    cx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(900.)));
+    screen::connect(cx);
+    open_home(cx, false);
+    assert!(
+        cx.debug_bounds("drive usage bar").is_none(),
+        "no usage bar before the server answers"
+    );
+
+    let space = (500_000_000_u64, 1_000_000_000_u64);
+    shell.disk_free.lock().push((PathBuf::from(r"V:\"), space));
+    ws.update(cx, |ws, cx| ws.refresh_disk_space(cx));
+    wait_until(cx, &view, "network space", |v| {
+        v.places.iter().any(|p| {
+            p.path == Path::new(r"V:\")
+                && p.kind
+                    == PlaceKind::Drive {
+                        remote: true,
+                        space: Some(space),
+                    }
+        })
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.debug_bounds("drive usage bar").is_some(),
+        "sidebar should show the network drive usage bar"
+    );
+    let expected_detail = t!(
+        "home.space",
+        free = arke_core::format::format_size(space.0),
+        total = arke_core::format::format_size(space.1)
+    )
+    .into_owned();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        cx.run_until_parked();
+        let home_updated = screen::Screen::read(cx)
+            .with_role("Button")
+            .any(|n| n.label().contains("NAS") && n.label().contains(&expected_detail));
+        if home_updated {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "open Home page should update its network drive card with {expected_detail:?}: {:?}",
+            screen::Screen::read(cx)
+                .with_role("Button")
+                .map(|n| n.label().to_owned())
+                .collect::<Vec<_>>()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}

@@ -804,6 +804,10 @@ fn query_space(root: &[u16]) -> windows::core::Result<Option<(u64, u64)>> {
 /// same moment share one query.
 const NET_SPACE_FRESH: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// How long a slower server continues to be watched after the initial [`crate::net_space::WAIT`]
+/// window closes, so a waking NAS updates the sidebar and Home as soon as it answers.
+const NET_SPACE_TAIL_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// What is known of the space on network drives. `load_places` only reads it, so listing the
 /// drives never waits for a server.
 struct NetSpaces {
@@ -814,12 +818,15 @@ struct NetSpaces {
     busy: Vec<PathBuf>,
     /// When each root last answered, or failed to.
     read: Vec<(PathBuf, std::time::Instant)>,
+    /// Callers waiting for an in-flight query on a root to finish.
+    waiters: Vec<(PathBuf, flume::Sender<()>)>,
 }
 
 static NET_SPACES: parking_lot::Mutex<NetSpaces> = parking_lot::Mutex::new(NetSpaces {
     known: Vec::new(),
     busy: Vec::new(),
     read: Vec::new(),
+    waiters: Vec::new(),
 });
 
 /// The space of the network drive at `root` as last read by [`net_spaces`]; no network access.
@@ -842,55 +849,72 @@ fn space_query_root(root: &Path) -> Vec<u16> {
     wide(text)
 }
 
-/// Asks the servers of these network drives and shares for their (free, total) bytes, each on
-/// its own thread, and waits up to [`crate::net_space::WAIT`] for all of them. Returns what is known
-/// then; a root that failed, or never answered, is left out.
-fn net_spaces(roots: &[PathBuf]) -> Vec<(PathBuf, (u64, u64))> {
-    let (tx, rx) = std::sync::mpsc::channel();
+/// Starts queries for non-fresh, non-busy roots in `roots` and registers the returned receiver
+/// for every root that is not fresh (including roots already in flight from another tab).
+fn start_net_spaces(
+    roots: &[PathBuf],
+    read: &crate::net_space::ReadSpace,
+) -> (flume::Receiver<()>, Vec<PathBuf>) {
+    let (tx, rx) = flume::unbounded();
     let mut to_spawn = Vec::new();
+    let mut pending = Vec::new();
     {
         let mut state = NET_SPACES.lock();
+        state.waiters.retain(|(_, w)| !w.is_disconnected());
         let now = std::time::Instant::now();
         for root in roots {
-            let fresh = state
-                .read
-                .iter()
-                .any(|(read, at)| read == root && now.duration_since(*at) < NET_SPACE_FRESH);
-            if fresh || state.busy.contains(root) {
+            let fresh = state.read.iter().any(|(read_root, at)| {
+                read_root == root && now.duration_since(*at) < NET_SPACE_FRESH
+            });
+            if fresh && !state.busy.contains(root) {
                 continue;
             }
-            to_spawn.push(root.clone());
-            state.busy.push(root.clone());
-        }
-    }
-    let mut waiting = to_spawn.len();
-    for root in to_spawn {
-        let tx = tx.clone();
-        crate::platform::spawn_thread("net-space", move || {
-            let space = media_space(&space_query_root(&root));
-            let mut state = NET_SPACES.lock();
-            state.busy.retain(|busy| *busy != root);
-            state.known.retain(|(known, _)| *known != root);
-            state.read.retain(|(read, _)| *read != root);
-            if let Some(space) = space {
-                state.known.push((root.clone(), space));
+            if !pending.contains(root) {
+                pending.push(root.clone());
+                state.waiters.push((root.clone(), tx.clone()));
             }
-            state.read.push((root, std::time::Instant::now()));
-            drop(state);
-            // Ignored: the reader stopped waiting; the space is kept for the next read.
-            let _ = tx.send(());
-        });
+            if !state.busy.contains(root) {
+                to_spawn.push(root.clone());
+                state.busy.push(root.clone());
+            }
+        }
     }
     drop(tx);
-    let deadline = std::time::Instant::now() + crate::net_space::WAIT;
-    while waiting > 0 {
-        let left = deadline.saturating_duration_since(std::time::Instant::now());
-        if rx.recv_timeout(left).is_err() {
-            break;
-        }
-        waiting -= 1;
+    for root in to_spawn {
+        let read = Arc::clone(read);
+        crate::platform::spawn_thread("net-space", move || {
+            let space = read(&root);
+            let notify = {
+                let mut state = NET_SPACES.lock();
+                state.busy.retain(|busy| *busy != root);
+                state.known.retain(|(known, _)| *known != root);
+                state.read.retain(|(read_root, _)| *read_root != root);
+                if let Some(space) = space {
+                    state.known.push((root.clone(), space));
+                }
+                state.read.push((root.clone(), std::time::Instant::now()));
+                let mut notify = Vec::new();
+                let mut ix = 0;
+                while ix < state.waiters.len() {
+                    if state.waiters[ix].0 == root {
+                        notify.push(state.waiters.swap_remove(ix).1);
+                    } else {
+                        ix += 1;
+                    }
+                }
+                drop(state);
+                notify
+            };
+            for waiter in notify {
+                // Ignored: the reader timed out or closed; the space stays cached in `known`.
+                let _ = waiter.send(());
+            }
+        });
     }
-    let state = NET_SPACES.lock();
+    (rx, pending)
+}
+
+fn collect_known_spaces(state: &NetSpaces, roots: &[PathBuf]) -> Vec<(PathBuf, (u64, u64))> {
     roots
         .iter()
         .filter_map(|root| {
@@ -901,6 +925,88 @@ fn net_spaces(roots: &[PathBuf]) -> Vec<(PathBuf, (u64, u64))> {
                 .map(|(_, space)| (root.clone(), *space))
         })
         .collect()
+}
+
+fn wait_net_spaces(
+    rx: &flume::Receiver<()>,
+    pending: &mut Vec<PathBuf>,
+    timeout: std::time::Duration,
+) {
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        {
+            let state = NET_SPACES.lock();
+            pending.retain(|root| state.busy.contains(root));
+            if pending.is_empty() {
+                return;
+            }
+        }
+        if rx.recv_deadline(deadline).is_err() {
+            let state = NET_SPACES.lock();
+            pending.retain(|root| state.busy.contains(root));
+            return;
+        }
+    }
+}
+
+fn read_net_space(root: &Path) -> Option<(u64, u64)> {
+    media_space(&space_query_root(root))
+}
+
+/// Asks the servers of these network drives and shares for their (free, total) bytes, each on
+/// its own thread, and waits up to [`crate::net_space::WAIT`] for all of them. Returns what is known
+/// then; a root that failed, or never answered, is left out.
+fn net_spaces(roots: &[PathBuf]) -> Vec<(PathBuf, (u64, u64))> {
+    let read: crate::net_space::ReadSpace = Arc::new(read_net_space);
+    let (rx, mut pending) = start_net_spaces(roots, &read);
+    wait_net_spaces(&rx, &mut pending, crate::net_space::WAIT);
+    let state = NET_SPACES.lock();
+    collect_known_spaces(&state, roots)
+}
+
+/// Like [`net_spaces`], reporting fast results within `initial_wait` and slower servers up to
+/// `tail_wait` as each answers.
+fn net_spaces_watch_with(
+    roots: &[PathBuf],
+    read: &crate::net_space::ReadSpace,
+    initial_wait: std::time::Duration,
+    tail_wait: std::time::Duration,
+    report: &crate::net_space::ReportSpaces,
+) {
+    let (rx, mut pending) = start_net_spaces(roots, read);
+    wait_net_spaces(&rx, &mut pending, initial_wait);
+    let mut reported = {
+        let state = NET_SPACES.lock();
+        collect_known_spaces(&state, roots)
+    };
+    if !reported.is_empty() && !report(reported.clone()) {
+        return;
+    }
+    if pending.is_empty() {
+        return;
+    }
+    let tail_deadline = std::time::Instant::now() + tail_wait;
+    while !pending.is_empty() {
+        if rx.recv_deadline(tail_deadline).is_err() {
+            break;
+        }
+        let updates = {
+            let state = NET_SPACES.lock();
+            pending.retain(|root| state.busy.contains(root));
+            let current = collect_known_spaces(&state, roots);
+            drop(state);
+            let updates: Vec<(PathBuf, (u64, u64))> = current
+                .iter()
+                .filter(|item| !reported.contains(item))
+                .cloned()
+                .collect();
+            reported = current;
+            updates
+        };
+        if !updates.is_empty() && !report(updates) {
+            return;
+        }
+    }
 }
 
 /// Bytes this user may still write on the drive holding the existing folder `dir` (quotas
@@ -2318,6 +2424,22 @@ impl Shell for WinShell {
         net_spaces(roots)
     }
 
+    fn watch_network_spaces(
+        self: Arc<Self>,
+        roots: &[PathBuf],
+        report: crate::net_space::ReportSpaces,
+    ) {
+        debug_assert!(!arke_core::fs::is_ui_thread());
+        let read: crate::net_space::ReadSpace = Arc::new(read_net_space);
+        net_spaces_watch_with(
+            roots,
+            &read,
+            crate::net_space::WAIT,
+            NET_SPACE_TAIL_WAIT,
+            &report,
+        );
+    }
+
     fn shortcut_target(&self, path: &Path) -> Option<(PathBuf, bool)> {
         debug_assert!(!arke_core::fs::is_ui_thread());
         read_shortcut(path)
@@ -3209,6 +3331,107 @@ mod tests {
         assert_eq!(known_net_space(&root), Some(spaces[0].1));
         // Asked again at once: the answer just read is given, without another query.
         assert_eq!(net_spaces(std::slice::from_ref(&root)), spaces);
+    }
+
+    #[test]
+    fn concurrent_waiters_on_a_busy_root_both_receive_its_space() {
+        let root = PathBuf::from(r"\\test-busy\share");
+        {
+            let mut state = NET_SPACES.lock();
+            state.known.retain(|(k, _)| *k != root);
+            state.read.retain(|(r, _)| *r != root);
+            state.busy.retain(|b| *b != root);
+        }
+        let (entered_tx, entered_rx) = flume::bounded(1);
+        let (release_tx, release_rx) = flume::bounded(1);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_read = Arc::clone(&calls);
+        let read: crate::net_space::ReadSpace = Arc::new(move |_| {
+            calls_read.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let _ = entered_tx.send(());
+            let _ = release_rx.recv_timeout(Duration::from_secs(5));
+            Some((123, 456))
+        });
+
+        let roots_a = vec![root.clone()];
+        let roots_b = vec![root.clone()];
+        let read_a = Arc::clone(&read);
+        let read_b = Arc::clone(&read);
+        let h1 = std::thread::spawn(move || {
+            let (rx, mut pending) = start_net_spaces(&roots_a, &read_a);
+            wait_net_spaces(&rx, &mut pending, Duration::from_secs(5));
+            collect_known_spaces(&NET_SPACES.lock(), &roots_a)
+        });
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // Second tab asks while the first query is still in flight (`busy`): it must wait on the
+        // same query and receive the result instead of returning empty immediately.
+        let h2 = std::thread::spawn(move || {
+            let (rx, mut pending) = start_net_spaces(&roots_b, &read_b);
+            wait_net_spaces(&rx, &mut pending, Duration::from_secs(5));
+            collect_known_spaces(&NET_SPACES.lock(), &roots_b)
+        });
+        std::thread::sleep(Duration::from_millis(20));
+        let _ = release_tx.send(());
+
+        assert_eq!(h1.join().unwrap(), vec![(root.clone(), (123, 456))]);
+        assert_eq!(h2.join().unwrap(), vec![(root, (123, 456))]);
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn slow_network_root_is_reported_after_initial_wait() {
+        let fast = PathBuf::from(r"\\test-watch\fast");
+        let slow = PathBuf::from(r"\\test-watch\slow");
+        {
+            let mut state = NET_SPACES.lock();
+            for r in [&fast, &slow] {
+                state.known.retain(|(k, _)| k != r);
+                state.read.retain(|(k, _)| k != r);
+                state.busy.retain(|b| b != r);
+            }
+        }
+        let (release_tx, release_rx) = flume::bounded(1);
+        let fast_match = fast.clone();
+        let read: crate::net_space::ReadSpace = Arc::new(move |root| {
+            if root == fast_match {
+                Some((10, 20))
+            } else {
+                let _ = release_rx.recv_timeout(Duration::from_secs(5));
+                Some((30, 40))
+            }
+        });
+        let batches = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let batches_cb = Arc::clone(&batches);
+        let (done_tx, done_rx) = flume::bounded(1);
+        let report: crate::net_space::ReportSpaces = Arc::new(move |spaces| {
+            batches_cb.lock().push(spaces);
+            true
+        });
+        let roots = vec![fast.clone(), slow.clone()];
+        let handle = std::thread::spawn(move || {
+            net_spaces_watch_with(
+                &roots,
+                &read,
+                Duration::from_millis(50),
+                Duration::from_secs(5),
+                &report,
+            );
+            let _ = done_tx.send(());
+        });
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while batches.lock().is_empty() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(*batches.lock(), vec![vec![(fast, (10, 20))]]);
+
+        let _ = release_tx.send(());
+        done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        handle.join().unwrap();
+        assert_eq!(batches.lock().len(), 2);
+        assert_eq!(batches.lock()[1], vec![(slow, (30, 40))]);
     }
 
     #[test]

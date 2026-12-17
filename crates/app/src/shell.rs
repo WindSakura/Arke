@@ -1116,6 +1116,18 @@ pub(crate) trait Shell: Send + Sync + 'static {
         });
         crate::net_space::read_all(roots, &read, crate::net_space::WAIT)
     }
+    /// Like [`Self::network_spaces`], reporting fast answers within the initial wait and any slower
+    /// servers as they finish. `report` returns `false` once the caller is gone. Background thread.
+    fn watch_network_spaces(
+        self: Arc<Self>,
+        roots: &[PathBuf],
+        report: crate::net_space::ReportSpaces,
+    ) {
+        let spaces = self.network_spaces(roots);
+        if !spaces.is_empty() {
+            let _ = report(spaces);
+        }
+    }
     /// Opens a file with its default program. Background thread (runs shell extensions and other third-party code).
     /// `sort` is the order of the folder view it is opened from: viewers that step through the folder (Photos'
     /// previous and next) follow it, as when opened from File Explorer. `None` outside a folder view.

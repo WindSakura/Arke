@@ -490,10 +490,10 @@ impl Explorer {
         let shell = Arc::clone(&self.services.shell);
         let tx = self.events_tx.clone();
         spawn_thread("net-space-wait", move || {
-            let spaces = shell.network_spaces(&roots);
-            if !spaces.is_empty() {
-                let _ = tx.send(AppEvent::DiskSpace(spaces));
-            }
+            shell.watch_network_spaces(
+                &roots,
+                Arc::new(move |spaces| tx.send(AppEvent::DiskSpace(spaces)).is_ok()),
+            );
         });
     }
 
