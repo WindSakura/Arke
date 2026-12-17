@@ -473,7 +473,7 @@ fn assert_passes_everything_on(
     let not_through: Vec<&String> = all
         .keys()
         .filter(|f| !own_names.contains(&f.as_str()))
-        .filter(|f| !wrapper[*f].contains(&format!("{via}.{f}(")))
+        .filter(|f| !passes_through(&wrapper[*f], via, f))
         .collect();
     assert!(
         not_through.is_empty(),
@@ -485,10 +485,15 @@ fn assert_passes_everything_on(
         .filter(|f| {
             wrapper
                 .get(*f)
-                .is_none_or(|body| body.contains(&format!("{via}.{f}(")))
+                .is_none_or(|body| passes_through(body, via, f))
         })
         .collect();
     assert!(stale.is_empty(), "listed, but they call through: {stale:?}");
+}
+
+fn passes_through(body: &str, via: &str, name: &str) -> bool {
+    body.contains(&format!("{via}.{name}("))
+        || body.contains(&format!("Arc::clone(&{via}).{name}("))
 }
 
 /// Arke only ever asks the system through `RemoteShell`, which sends what isn't on a server on to
