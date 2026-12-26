@@ -322,12 +322,13 @@ impl IndexService {
         {
             return None;
         }
-        let index = shared.index.read().clone()?;
+        let delta = shared.delta.read().clone()?;
+        let index = delta.main();
         if shared.opts.max_items.is_some_and(|max| index.len() >= max) {
             return None;
         }
-        let overlay = shared.overlay.lock().under(dir);
-        let sizes = index.child_dir_sizes(dir, &overlay, cancel)?;
+        let sizes = index.child_dir_sizes(dir, Some(&*delta), cancel)?;
+        drop(delta);
         Some(
             sizes
                 .into_iter()
