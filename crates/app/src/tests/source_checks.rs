@@ -2673,6 +2673,14 @@ const HANDED_ON_UNASKED: &[(&str, &str)] = &[
         "the drives and shares the system itself listed",
     ),
     (
+        "network_spaces",
+        "the network drives the system itself listed",
+    ),
+    (
+        "watch_network_spaces",
+        "the network drives the system itself listed",
+    ),
+    (
         "eject_drive",
         "a drive the system itself said can be ejected",
     ),
